@@ -1,0 +1,42 @@
+{
+    admin off
+    # Do not log raw request targets or headers (including invitation URLs).
+    log default {
+        exclude http.log.access http.log.error
+    }
+    auto_https disable_redirects
+    servers {
+        protocols h1 h2
+    }
+}
+
+https://localhost:8443, https://127.0.0.1:8443 {
+    tls internal
+    header {
+        -Server
+        Referrer-Policy no-referrer
+        X-Content-Type-Options nosniff
+        Content-Security-Policy "default-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    }
+    @public path / /index.html /art/* /assets/* /api/*
+    handle @public {
+        request_body {
+            max_size 16KB
+        }
+        reverse_proxy {$UPSTREAMS} {
+            lb_policy round_robin
+            health_uri /actuator/health/readiness
+            health_interval 5s
+            health_timeout 2s
+            health_fails 3
+            health_passes 1
+            transport http {
+                dial_timeout 2s
+                response_header_timeout 12s
+            }
+        }
+    }
+    handle {
+        respond 404
+    }
+}

@@ -1,0 +1,14 @@
+\set ON_ERROR_STOP on
+\getenv schema_password MIGRATION_PASSWORD
+\getenv app_password APP_PASSWORD
+CREATE ROLE wolf_schema LOGIN PASSWORD :'schema_password';
+CREATE ROLE wolf_app LOGIN PASSWORD :'app_password';
+REVOKE ALL ON DATABASE werewolf FROM PUBLIC;
+GRANT CONNECT ON DATABASE werewolf TO wolf_schema, wolf_app;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+ALTER SCHEMA public OWNER TO wolf_schema;
+GRANT USAGE ON SCHEMA public TO wolf_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE wolf_schema IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO wolf_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE wolf_schema IN SCHEMA public
+    GRANT USAGE ON SEQUENCES TO wolf_app;

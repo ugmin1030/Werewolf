@@ -1,0 +1,99 @@
+name: werewolf
+x-app: &app
+  image: werewolf-local:${COMPOSE_PROJECT_NAME:-werewolf}
+  build: .
+  restart: on-failure:3
+  stop_grace_period: 20s
+  mem_limit: 672m
+  read_only: true
+  tmpfs: [/tmp:size=64m]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  depends_on:
+    db:
+      condition: service_healthy
+  environment: &settings
+    SERVER_ADDRESS: 0.0.0.0
+    SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/werewolf?logServerErrorDetail=false
+    SPRING_DATASOURCE_USERNAME: wolf_app
+    SPRING_DATASOURCE_PASSWORD: ${APP_PASSWORD:?create local environment}
+    SPRING_FLYWAY_URL: jdbc:postgresql://db:5432/werewolf?logServerErrorDetail=false
+    SPRING_FLYWAY_USER: wolf_schema
+    SPRING_FLYWAY_PASSWORD: ${MIGRATION_PASSWORD:?create local environment}
+    MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,prometheus
+    MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE: ${READINESS_GROUP:-readinessState}
+    LOGGING_STRUCTURED_FORMAT_CONSOLE: logstash
+    WEREWOLF_CLEANUP_CRON: ${WOLF_CLEANUP_CRON:-0 0 * * * *}
+  healthcheck:
+    test: [CMD, wget, -q, -T, "2", -O, /dev/null, http://127.0.0.1:8080/actuator/health/liveness]
+    start_period: 60s
+    interval: 10s
+    timeout: 3s
+    retries: 3
+services:
+  db:
+    image: postgres:17-alpine
+    mem_limit: 448m
+    command: [postgres, -c, max_connections=48, -c, shared_buffers=96MB, -c, log_min_error_statement=panic, -c, log_parameter_max_length_on_error=0, -c, log_error_verbosity=terse]
+    environment:
+      POSTGRES_DB: werewolf
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?create local environment}
+      APP_PASSWORD: ${APP_PASSWORD}
+      MIGRATION_PASSWORD: ${MIGRATION_PASSWORD}
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ./ops/init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, werewolf]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  app-a:
+    <<: *app
+    environment:
+      <<: *settings
+      INSTANCE: a
+  app-b:
+    <<: *app
+    profiles: [pair]
+    environment:
+      <<: *settings
+      INSTANCE: b
+  gateway:
+    image: caddy:2.11.9-alpine
+    mem_limit: 96m
+    depends_on: [app-a]
+    environment:
+      UPSTREAMS: ${UPSTREAMS:-app-a:8080}
+    volumes:
+      - tls:/data
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+  prometheus:
+    profiles: [monitor]
+    image: prom/prometheus:v3.5.0
+    mem_limit: 256m
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.retention.time=6h]
+    volumes:
+      - ./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./ops/${MONITOR_TARGETS:-single}.yml:/etc/prometheus/targets/extra.yml:ro
+  grafana:
+    profiles: [monitor]
+    image: grafana/grafana:12.3.0
+    mem_limit: 256m
+    environment:
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
+    volumes:
+      - ./ops/datasource.yml:/etc/grafana/provisioning/datasources/main.yml:ro
+volumes:
+  data:
+  tls:
+networks:
+  default:
+    internal: true
