@@ -153,13 +153,16 @@ export function App() {
   const [current, setPage] = useState(page);
   const [failures, setFailures] = useState(0);
   const initialized = useRef(false);
+  // 다음 조회를 시작했어도 권한 판단을 받기 전까지 앞선 401은 유효하다.
+  // 새 상태를 실제 반영한 뒤에만 더 오래된 응답을 버린다.
   const generation = useRef(0);
+  const applied = useRef(0);
   const wasMember = useRef(false);
   const needsGuest = useRef(false);
 
   // 이미 받은 만료 판정은 뒤따르는 상태 조회나 신규 게스트 준비가 실패해도 번복하지 않는다.
-  const invalidate = useCallback(() => {
-    generation.current++;
+  const invalidate = useCallback((ticket = ++generation.current) => {
+    applied.current = ticket;
     wasMember.current = false;
     setSession(undefined);
     const target = page();
@@ -167,8 +170,8 @@ export function App() {
     if (target === "board" || target === "diary") go("login", true);
   }, []);
 
-  const receive = useCallback((fresh: Session) => {
-    generation.current++;
+  const receive = useCallback((fresh: Session, ticket = ++generation.current) => {
+    applied.current = ticket;
     setFailures(0);
     setSession(old => old?.actor === fresh.actor && old && old.revision > fresh.revision ? old : fresh);
     wasMember.current = !!fresh.nickname;
@@ -182,20 +185,19 @@ export function App() {
     const ticket = ++generation.current;
     async function load() {
       const fresh = await (initialized.current ? sync() : openDocument());
-      if (ticket !== generation.current) return;
+      if (ticket < applied.current) return;
       initialized.current = true;
-      if (wasMember.current && !fresh.nickname) invalidate();
+      if (wasMember.current && !fresh.nickname) invalidate(ticket);
       if (needsGuest.current && !fresh.actor && page() === "home") {
-        const next = generation.current;
         const guest = await prepareGuest();
-        if (next === generation.current) receive(guest);
+        if (ticket >= applied.current) receive(guest, ticket);
       } else {
-        receive(fresh);
+        receive(fresh, ticket);
       }
     }
     void load().catch(e => {
-      if (ticket !== generation.current && !needsGuest.current) return;
-      if (expired(e)) invalidate();
+      if (ticket < applied.current) return;
+      if (expired(e)) invalidate(ticket);
       setFailures(n => n + 1);
     });
   }, [invalidate, receive]);
@@ -228,7 +230,7 @@ export function App() {
     window.addEventListener("werewolf:navigate", navigate);
     document.addEventListener("visibilitychange", visible);
     return () => {
-      generation.current++;
+      applied.current = ++generation.current;
       unlisten();
       window.clearInterval(timer);
       window.removeEventListener("online", refresh);
