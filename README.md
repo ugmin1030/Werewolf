@@ -1,6 +1,12 @@
 # 늑대인간 감염시키기
 
-감염 링크로 가입한 참가자의 관계를 계보로 추적하고, 직접 감염 수와 전체 후손 수로 순위를 매기는 클라우드 컴퓨팅 텀 프로젝트다. 최초 관리자 계정이 시조가 된다. 가입을 완료한 참가자는 최초 감염원을 하나만 가지며, 이후 자신의 링크를 공유할 수 있다. 서비스 요구사항과 1차 승인 사항은 [AGENTS.md](AGENTS.md)에 기록되어 있다.
+서경대학교 클라우드 컴퓨팅 텀 프로젝트다. 게스트로 시작해 사회생활로 인간성을 쌓고 회원가입 시 기록을 승계하는 서비스를 목표로 한다. 초대는 선택 사항이다. 가입 시 유효한 초대자가 있으면 해당 회원을 부모로, 그 외 정상적으로 판정된 가입은 부모 없는 시조로 기록한다. 여러 시조를 허용한다. [프로젝트 지침](AGENTS.md) · [승인 정책과 서비스 설계](docs/service-design.md)
+
+## 현재 구현 상태
+
+- Kotlin·Spring Boot 앱은 PostgreSQL에 연결해 Flyway 마이그레이션을 적용한다. Spring Session JDBC 세션 저장·재조회, 새 JVM 복구, 두 JVM의 HTTP 쿠키 공유와 Actuator 헬스를 로컬에서 검증한다.
+- 2-1A에서 서버 내부의 DIRECT 게스트 생명주기를 구현했다. `BrowserIdentifier`가 만든 브라우저 식별자와 게스트 계정 UUID는 독립적이다. `DirectGuestService`의 `confirm`은 실제 접속을 확정하고, `current`는 이용 기간을 연장하지 않고 조회한다. `expireIfDue`는 지정한 계정의 만료를 잠금 후 재확인한다.
+- React는 독립적인 최소 진입 화면이다. 게스트 쿠키용 HTTP API와 탭 동기화, 실제 초대 조회, 사회생활·일기·회원 인증·승계·감염·랭킹 및 운영 배포는 후속 단계에 속한다. 아래 개발 기록은 각 검증일의 범위를 담는다.
 
 ## 로컬 개발
 
@@ -45,11 +51,27 @@ $werewolfOutput = Join-Path $env:LOCALAPPDATA 'Werewolf\backend-build'
 .\backend\gradlew.bat -p backend "-PwerewolfBuildDir=$werewolfOutput" build
 ```
 
-이전 테스트 결과나 빌드 캐시를 재사용하지 않고 회귀를 검증하려면 위와 같은 PowerShell 창에서 다음 명령을 실행한다. 실행 건수와 실패·건너뜀 수는 `$werewolfOutput/test-results/test/TEST-werewolf.PostgresStartupTest.xml`에 기록된다.
+이전 테스트 결과나 빌드 캐시를 재사용하지 않고 회귀를 검증하려면 위와 같은 PowerShell 창에서 다음 명령을 실행한다. 클래스별 실행 건수와 실패·오류·건너뜀 수는 `$werewolfOutput/test-results/test/TEST-*.xml`에 기록된다.
 
 ```powershell
 .\backend\gradlew.bat -p backend "-PwerewolfBuildDir=$werewolfOutput" --no-build-cache build --rerun-tasks
 ```
+
+#### 2-1A 게스트 테스트 재현
+
+Windows의 PowerShell 7에서 프로젝트 루트를 기준으로 실행한다. 아래 JDK 경로는 검증 PC의 예시다. 전용 출력 디렉터리는 OneDrive 밖에 둔다. 첫 테스트 명령은 게스트 패키지만, 다음 명령은 기존 세션 회귀를 포함한 백엔드 전체를 실행한다.
+
+```powershell
+Set-Location backend
+$env:JAVA_HOME = Join-Path $HOME '.jdks/ms-21.0.10'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+$werewolfOutput = Join-Path $env:TEMP 'werewolf-direct-mxlr9mlv\backend-build'
+docker version
+.\gradlew.bat "-PwerewolfBuildDir=$werewolfOutput" "-Pkotlin.compiler.execution.strategy=in-process" --no-daemon --no-build-cache test --tests 'werewolf.guest.*'
+.\gradlew.bat "-PwerewolfBuildDir=$werewolfOutput" "-Pkotlin.compiler.execution.strategy=in-process" --no-daemon --no-build-cache build --rerun-tasks
+```
+
+이 테스트는 Testcontainers의 일회용 PostgreSQL 17을 사용한다. 경합 검증에는 한 DB에 선행·대기·관찰 연결이 동시에 필요하다. `reports/tests/test/index.html`과 `test-results/test/`는 각 실행의 출력 경로 아래에 생성된다. 다음 실행은 이전 실행의 같은 경로에 보고서를 다시 작성한다.
 
 ### 앱 단독 실행
 
@@ -103,21 +125,27 @@ try {
 
 앱 로그의 `Tomcat started on port`에 표시된 포트로 `http://127.0.0.1:<포트>/actuator/health`를 연다. 브라우저 개발자 도구의 Network에서 문서 응답이 HTTP 200이고 JSON의 `status`가 `UP`인지 확인한다. 현재 응답에는 `groups`에 헬스 그룹 이름도 표시된다. DB 주소·계정·구성 요소별 상태는 공개되지 않는다. `Ctrl+C`로 JAR을 종료하면 위 블록이 일회용 컨테이너를 정리한다.
 
-## 초기 개발 계획
+## 단계별 개발 계획
 
 | 단계 | 구현 및 확인 기준 |
 | --- | --- |
 | 1. 백엔드 기반 | JDK 21에서 Kotlin·Spring Boot를 빌드하고 빈 PostgreSQL에 Flyway 마이그레이션을 적용한다. HTTP 헬스 응답과 JDBC 세션 저장·조회를 확인한다. |
-| 2. 핵심 사용 흐름 | 시조 생성, 닉네임과 초대 링크 정책, 계보 공개 범위를 협의한다. 유효한 초대로 가입할 때 참가자와 최초 감염 관계를 한 트랜잭션으로 저장하고 API 계약을 OpenAPI에 기록한다. Spring Security 로그인·로그아웃, 계보와 두 감염 랭킹을 구현한다. 백엔드에서 동시 중복 가입과 실패 시 롤백을, React 화면에서 연쇄 가입과 기존 회원 재접근을 검증한다. |
+| 2-1. 게스트 생명주기 | 2-1A에서 PostgreSQL 기반 DIRECT 내부 서비스를 구현한다. 2-1B에서 쿠키·접속 확정·브라우저 탭 동기화로 연결한다. |
+| 2-2. 사회생활과 일기 저장 | 클릭마다 서버가 결과와 보상, 점수 버전, 일기 기록을 함께 확정하고 동일 클릭의 재시도를 구분한다. |
+| 2-3. 가입·인증·승계·최초 감염 | 최신 유효 게스트에서 회원으로 데이터를 한 번 승계하고 최초 감염·개인 링크·가입 결과를 원자적으로 저장한다. 자동 로그인과 실패 복구를 검증한다. |
+| 2-4. 초대와 감염 집계 | 무기한 재사용 개인 링크, 초대자 판정, 직접 감염 수와 본인 제외 누적 후손 수 집계·랭킹을 구현한다. |
+| 2-5. 게시판·일기장 조회 | 전체 회원의 인간성 순위 및 본인의 최근 일기 최대 100건을 제공한다. |
+| 2-6. React 연결과 브라우저 검증 | 동일 출처에서 승인된 화면과 API를 연결하고 Playwright로 회귀를 검증한다. |
+| 2-7. 정리와 장애 검증 | 비활성 게스트 정리, 중복 처리 정보 보존, 경합·응답 유실·복구를 검증한다. |
 | 3. 로컬 컨테이너 | Docker 이미지와 Compose 실행 환경을 만들고 문서화한 명령으로 앱과 DB의 초기 실행을 재현한다. |
-| 4. Azure 배포 | 구독·예산·리전·네트워크와 프론트엔드 제공 방식을 협의한다. 승인된 Azure 구성을 사용해 HTTPS에서 교수님이 직접 가입하고 체험할 수 있는 경로를 검증한다. |
-| 5. 확장 및 복구 | Health Probe와 자동 확장을 구성하고 여러 Replica가 세션과 감염 데이터를 일관되게 읽는지, 컨테이너 교체 후 복구되는지 확인한다. |
+| 4. Azure 배포 | 구독·예산·리전·네트워크를 협의한다. 승인된 Azure 구성을 사용해 동일 출처 HTTPS에서 교수님이 직접 가입하고 체험할 수 있는 경로를 검증한다. |
+| 5. 확장 및 복구 | 자동 확장과 인스턴스 교체, 여러 Replica의 세션·감염 데이터 일관성을 검증한다. Probe 구성과 DB 포함 여부는 검토 중이다. |
 | 6. CI/CD | GitHub Actions에서 빌드·테스트를 자동화하고 승인된 환경에 대한 배포 흐름을 확인한다. |
 | 7. 관측 | Azure Monitor와 Log Analytics에서 요청·오류·리소스 사용량·Replica 변화를 확인한다. |
 | 8. 부하 검증 | 통제된 환경에서 k6로 트래픽을 발생시키고 응답 시간, 오류율, Replica 변화와 DB 연결 한계를 기록한다. |
 | 9. 인프라 코드화 | Bicep에 Azure 구성을 기록하고 실제 설정과 비교하며 재구축 가능성을 검증한다. |
 
-카르텔과 반복 활동·보상·인지도는 가입과 계보의 핵심 흐름을 확보한 뒤 정책과 최소 구현 범위를 협의한다. 배포 이후에는 결과 보고서에 사용할 실제 리소스 화면, 접속 및 기능 검증 결과, 확장 측정값을 기록한다.
+GitHub Actions CI와 Bicep은 일부 선행할 수 있다. Azure 인증은 OIDC를 사용한다. 배포 후에는 결과 보고서에 사용할 실제 리소스 화면과 접속·기능 검증 결과, 확장 측정값을 기록한다.
 
 ## 개발 기록
 
@@ -198,3 +226,54 @@ $werewolfOutput = Join-Path $env:TEMP 'werewolf-http-mxirj7rz\backend-build'
 표식 경로 `/_test/session-marker`는 `src/test`에서 테스트 앱이 컨트롤러를 명시적으로 등록할 때만 열린다. 컴파일된 테스트 컨트롤러에서 이 경로 문자열을 확인한 뒤, `jar tf`와 Python `zipfile`로 운영용 실행 JAR 및 내부 JAR(총 63개)을 검사했다. 테스트 클래스와 경로 문자열은 각각 0건이었다.
 
 이번 결과는 두 로컬 서버에서 순서대로 보낸 HTTP 요청의 세션 공유와 쿠키 없는 클라이언트의 격리를 확인한 것이다. 실제 사용자 로그인, 세션 만료, 동시 쓰기 경합 및 Azure 다중 Replica에서의 동작은 후속 검증 범위다.
+
+### 2026-12-13 · 2-1A 승인 기준 정리와 PostgreSQL DIRECT 게스트
+
+초대 선택·여러 시조·게스트 승계 등 최신 정책을 [프로젝트 지침](AGENTS.md)과 [서비스 설계](docs/service-design.md)에 반영했다. 이번 구현은 서버가 비회원의 DIRECT 접속으로 확인한 경우까지다. 회원 인증 세션과 분리된 게스트가 여러 요청 사이에서 유지되고, 중복 접속이나 지연된 만료 처리가 새 상태를 덮어쓰지 않게 했다.
+
+- 기존 V1과 Spring Session 테이블은 유지했다. V2는 `guest_browser`(256비트 난수 식별자의 SHA-256 해시), `guest_account`(별도 UUID, DIRECT 경로, 이용·만료·종료 시각), `guest_visit`(브라우저별 적용한 요청 ID와 순서)를 추가한다. 인간성 0과 빈 일기는 활동 이력이 없는 초기 상태다. 점수·일기 저장은 2-2에서 구현한다.
+- READ COMMITTED에서 해시 고유 키와 `INSERT … ON CONFLICT DO NOTHING`으로 최초 등록을 조율한다. 다음 SQL에서 브라우저 행 → 미종료 게스트 행 순으로 잠근 뒤 PostgreSQL `clock_timestamp()`로 만료를 판정한다. 브라우저별 미종료 계정을 하나로 제한하는 부분 고유 인덱스가 두 번째 계정 삽입을 차단한다. 요청 ID와 순서도 각각 브라우저별로 고유하다.
+
+#### 실행 환경과 명령
+
+Windows, PowerShell 7.6.9, Microsoft OpenJDK 21.0.10, Gradle Wrapper 9.7.0, Kotlin 2.4.21, Spring Boot 4.2.0, Docker Desktop Linux 엔진 27.5.1, Testcontainers 2.0.5, `postgres:17-alpine`(PostgreSQL 17.12)을 사용했다. 기본 Java 24 대신 해당 셸에서만 JDK 21을 지정하고 산출물은 OneDrive 밖에 뒀다. `dependencyInsight`로 기존 Spring Boot 스타터가 Spring JDBC 7.1.0을 제공하는 것을 확인해 빌드 설정과 의존성을 유지했다.
+
+`backend/`에서 실행했다. [로컬 개발의 재현 절차](#2-1a-게스트-테스트-재현)에도 동일한 JDK와 경로 설정이 있다.
+
+```powershell
+$env:JAVA_HOME = Join-Path $HOME '.jdks/ms-21.0.10'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+$werewolfOutput = Join-Path $env:TEMP 'werewolf-direct-mxlr9mlv\backend-build'
+.\gradlew.bat "-PwerewolfBuildDir=$werewolfOutput" "-Pkotlin.compiler.execution.strategy=in-process" --no-daemon --no-build-cache dependencyInsight --configuration compileClasspath --dependency org.springframework:spring-jdbc
+.\gradlew.bat "-PwerewolfBuildDir=$werewolfOutput" "-Pkotlin.compiler.execution.strategy=in-process" --no-daemon --no-build-cache test --tests 'werewolf.guest.*' --rerun-tasks
+.\gradlew.bat "-PwerewolfBuildDir=$werewolfOutput" "-Pkotlin.compiler.execution.strategy=in-process" --no-daemon --no-build-cache test --tests 'werewolf.guest.*'
+.\gradlew.bat "-PwerewolfBuildDir=$werewolfOutput" "-Pkotlin.compiler.execution.strategy=in-process" --no-daemon --no-build-cache build --rerun-tasks
+```
+
+첫 패키지 실행은 테스트에서 JDBC 조회 결과의 `String?`을 바로 사용해 컴파일 단계에서 중단됐다. 값이 있어야 하는 자리에 `checkNotNull`을 적용했다. 다음 실행은 단위 4건이 통과했으나 Ryuk의 호스트 포트가 5초 안에 확인되지 않아 컨테이너 초기화 3건이 실패했다. `docker version`으로 엔진 연결을 확인하고 별도의 일회용 PostgreSQL로 포트 할당을 점검한 뒤 정리했다. Docker 설정을 바꾸지 않고 패키지 테스트를 다시 실행해 19건이 통과했고, 서로 다른 최초 접속 두 건의 경합을 추가해 같은 명령으로 재검증했다.
+
+#### 관찰 결과
+
+- 빈 DB에는 V1 → V2가 적용됐다. 별도 DB에서 V1에 실제 JDBC 세션과 속성을 저장한 뒤 V2만 적용해 같은 세션 ID와 속성을 다시 읽었다.
+- 서로 다른 브라우저의 계정은 분리됐다. 정상 재방문과 직접 새로고침은 동일 계정의 이용 시각부터 168시간을 다시 부여했다. 자동 조회, 재시도, 이미 적용한 ID를 더 높은 순서로 보낸 요청, 낮거나 같은 순서, 과거 계정 지정 요청은 갱신하지 않았다. 게스트 세 테이블과 해당 처리 중 수집한 애플리케이션 로그에서 브라우저 식별자 원문이 발견되지 않았다.
+- 실제 DB 시각으로 생성 시각을 확인하고, 경계 테스트에서는 시계를 고정했다. 만료 1µs 전까지 유효했고 정확히 만료된 시각과 1µs 뒤에는 조회할 수 없었다. 만료 후 정상 재접속 시 기존 행을 종료하고 다른 UUID를 발급했다.
+- 경합 6건은 독립된 두 JDBC 트랜잭션에서 서로 다른 PostgreSQL 연결 PID를 확인했다. 선행 커밋을 보류하고 세 번째 연결에서 [`pg_blocking_pids`](https://www.postgresql.org/docs/17/functions-info.html)로 후행 연결이 선행 연결을 기다리는 것을 확인한 뒤 커밋했다. 최초 동시 재시도는 접속 한 건, 서로 다른 최초 요청은 접속 두 건을 기록했고 양쪽 모두 게스트는 한 명이었다. 만료 후 두 재접속, 갱신 우선, 잠금 대기 중 만료, 만료 처리 우선에서도 미종료 계정은 한 명이었다.
+- 테스트 DB의 트리거로 기존 게스트 종료 후 새 행 삽입 직전에 오류를 발생시켰다. 종료와 접속 기록이 함께 롤백됐고 기존 행은 기한이 지나 이용할 수 없었다. 트리거를 제거한 뒤 같은 요청 ID와 순서로 재시도해 새 게스트 한 명을 생성했다.
+- 기존 3건도 V2 적용 환경에서 통과했다. JDBC 세션 저장·재조회와 헬스 HTTP 200·`UP`·`components` 미노출을 확인했다. 저장 JVM 종료 후 새 JVM에서 같은 세션 ID와 속성을 복구했고 두 프로세스 모두 종료 코드 0이었다. 별도의 두 JVM을 동시에 실행한 HTTP 쿠키 검사에서는 A → B 최초 표식과 B → A 갱신 표식이 각각 HTTP 200으로 일치했다. 쿠키 없는 클라이언트는 HTTP 204와 빈 본문을 받았다.
+
+#### 최종 실행 결과
+
+JUnit XML 기준이다. 게스트 패키지 실행과 전체 실행의 중복 건수는 합산하지 않는다.
+
+| 실행 | 신규 단위 | 신규 통합 | 기존 회귀 | 통과 | 실패 | 오류 | 건너뜀 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 게스트 패키지 | 4 | 16 | 0 | 20 | 0 | 0 | 0 |
+| 백엔드 전체 | 4 | 16 | 3 | **23** | 0 | 0 | 0 |
+
+신규 통합은 생명주기 14건과 마이그레이션 2건이다. 전체 빌드는 `BUILD SUCCESSFUL`(9분 10초)이었고 실행 대상 Gradle 작업 7개를 모두 다시 수행했다. 실행 JAR의 V1·V2 해시가 각각 소스와 일치했고 앱 클래스 경로에 테스트 클래스는 없었다. 종료 후 전체 테스트 보고서의 JVM 5개와 이번 빌드 경로를 쓰는 Java 프로세스, 일회용 컨테이너가 남지 않았음을 확인했다.
+
+#### 2-1B 선행 조건과 미검증 범위
+
+게스트 경합은 한 테스트 JVM이 **이미 같은 브라우저 식별자를 가진** 두 요청을 독립된 DB 연결에서 실행한 결과다. 기존 두 JVM HTTP 검사는 Spring Session 공유를 검증한다. 게스트의 다중 JVM 호출, 쿠키 없는 두 탭의 동시 최초 방문, 실제 브라우저 재시작, 회원 인증과 Azure 환경은 검증하지 않았다.
+
+2-1B에서 서버 발급 식별자의 귀속 확인과 최초 쿠키 발급, 전용 POST의 보호 방식, 표시된 최상위 페이지 판정, 접속 순서 발급·복원과 재시도 계약을 구체화해야 한다. Web Locks와 BroadcastChannel, 서버 재조회로 최초 탭 경합과 늦은 응답을 다루고, 로컬 HTTPS에서 운영 쿠키 속성과 재시작·삭제 동작을 Playwright로 확인한다. 접속 기록은 적용한 요청당 한 행을 유지한다. 이후 저장량을 측정하고 중복 판정을 유지할 수 있는 정리 기준을 정한다.
