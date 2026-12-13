@@ -14,25 +14,25 @@ internal class Accounts(
 ) {
     @PostMapping("/login")
     fun login(@RequestBody input: Credentials, request: HttpServletRequest, response: HttpServletResponse) {
-        credentials.limit("auth", 60)
         val browser = request.requireBrowser()
+        credentials.admit(browser)
         if (grants.current(request) != null) throw Rejected("STALE")
         val account = credentials.login(input)
-        grants.signIn(account.id, browser, true, request, response)
+        grants.signIn(account.id, browser, request, response)
     }
 
     @PostMapping("/register")
     fun register(@RequestBody input: Credentials, request: HttpServletRequest, response: HttpServletResponse) {
-        credentials.limit("auth", 60)
         val id = input.requestId ?: throw Rejected("INPUT", 400)
         val browser = request.requireBrowser()
+        credentials.admit(browser)
         fun recover(): Boolean {
-            val saved = signup.completed(id, browser) ?: return false
+            val saved = signup.completed(id, browser, input.invitation) ?: return false
             val account = credentials.login(input)
             if (account.id != saved || input.nickname != account.nickname) throw Rejected("REUSED")
             val current = grants.current(request)
             if (current != null && current != saved) throw Rejected("REUSED")
-            if (current == null) grants.signIn(saved, browser, false, request, response)
+            if (current == null) grants.signIn(saved, browser, request, response)
             request.setAttribute("outcome", "recovered")
             return true
         }
@@ -51,7 +51,7 @@ internal class Accounts(
             if ((ex.code == "RECOVER" || ex.code == "TAKEN") && recover()) return
             throw ex
         }
-        grants.signIn(member, browser, false, request, response)
+        grants.signIn(member, browser, request, response)
         request.setAttribute("outcome", "transferred")
     }
 }

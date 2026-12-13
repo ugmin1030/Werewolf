@@ -65,12 +65,14 @@ internal class Grants(
     /** 새 컨텍스트의 JDBC 저장에 실패하면 로그인 시 게스트 종료와 권한 발급을 함께 롤백한다. */
     @Transactional
     fun signIn(
-        member: UUID, browser: BrowserIdentifier, existing: Boolean,
+        member: UUID, browser: BrowserIdentifier,
         request: HttpServletRequest, response: HttpServletResponse,
     ) {
         val key = store.lockBrowser(browser.digest()) ?: throw Rejected("BROWSER")
         val guest = store.lockOpen(key)
-        if (existing && guest != null) {
+        // 최초 가입과 세션 재발급 사이에 다른 탭이 연 게스트도 인증 커밋 시 종료한다.
+        // 새 게스트의 활동은 이미 확정한 승계에 추가하지 않는다.
+        if (guest != null) {
             check(jdbc.sql("UPDATE guest_account SET ended_at=clock_timestamp() WHERE guest_id=?")
                 .param(guest.id).update() == 1)
         }

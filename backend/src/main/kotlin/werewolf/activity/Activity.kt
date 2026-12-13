@@ -40,9 +40,16 @@ internal class Activity(private val jdbc: JdbcClient) {
         if (previous.isPresent) return previous.get()
 
         val event = Event.draw(ThreadLocalRandom.current().nextInt(100))
+        // 소유권 잠금과 중복 조회 뒤에만 50ms씩 예산을 예약한다. 최대 120건의 여유, 초당 20건 회복.
+        // 거절되면 점수·예산·영수증 모두 그대로다. 시각은 잠금 대기가 끝난 후 한 번만 읽는다.
         val score = jdbc.sql(
-            "UPDATE activity_owner SET score=score+?, revision=revision+1 WHERE owner_id=? RETURNING score,revision",
-        ).param(event.reward).param(owner).query { row, _ -> Score(actor, row.getLong(1), row.getLong(2), true) }.single()
+            """WITH tick AS (SELECT clock_timestamp() AS t)
+               UPDATE activity_owner SET score=score+?, revision=revision+1,
+                      click_ready_at=greatest(click_ready_at,tick.t)+interval '50 milliseconds'
+               FROM tick WHERE owner_id=? AND click_ready_at<=tick.t+interval '5950 milliseconds'
+               RETURNING score,revision""",
+        ).param(event.reward).param(owner).query { row, _ -> Score(actor, row.getLong(1), row.getLong(2), true) }
+            .optional().orElseThrow { Rejected("RATE", 429) }
         jdbc.sql("INSERT INTO activity_click(owner_id,request_id,revision,reward,score) VALUES (?,?,?,?,?)")
             .param(owner).param(request).param(score.revision).param(event.reward).param(score.score).update()
         jdbc.sql("INSERT INTO diary_entry(owner_id,revision,sentence) VALUES (?,?,?)")

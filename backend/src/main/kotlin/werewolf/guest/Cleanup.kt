@@ -94,15 +94,19 @@ internal class Cleanup(private val source: DataSource, private val metrics: Mete
         while (true) {
             val keys = sql.queryForList(
                 """SELECT b.browser_id FROM guest_browser b
-                   WHERE issued_at < now()-interval '192 hours'
+                   WHERE last_activity_at < clock_timestamp()-interval '192 hours'
                    AND NOT EXISTS (SELECT FROM guest_account g WHERE g.browser_id=b.browser_id)
-                   AND NOT EXISTS (SELECT FROM guest_visit v WHERE v.browser_id=b.browser_id
-                       AND confirmed_at >= now()-interval '192 hours')
-                   LIMIT 100 FOR UPDATE SKIP LOCKED""", Long::class.javaObjectType,
+                   ORDER BY last_activity_at,browser_id LIMIT 100 FOR UPDATE SKIP LOCKED""", Long::class.javaObjectType,
             )
             if (keys.isEmpty()) break
             for (id in keys) {
-                if (sql.queryForObject("SELECT count(*) FROM guest_account WHERE browser_id=?", Int::class.java, id) == 0) {
+                // READ COMMITTED의 다음 문장에서 보존 기한과 소유권을 모두 재검사한다.
+                if (sql.queryForObject(
+                    """SELECT EXISTS(SELECT FROM guest_browser b WHERE browser_id=?
+                       AND last_activity_at<clock_timestamp()-interval '192 hours'
+                       AND NOT EXISTS (SELECT FROM guest_account g WHERE g.browser_id=b.browser_id))""",
+                    Boolean::class.java, id,
+                ) == true) {
                     sql.update("DELETE FROM guest_visit WHERE browser_id=?", id)
                     sql.update("DELETE FROM guest_browser WHERE browser_id=?", id)
                 }

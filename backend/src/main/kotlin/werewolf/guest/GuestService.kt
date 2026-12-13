@@ -61,6 +61,7 @@ internal class GuestService(
         }
         if (!store.recordNewVisit(browserId, visit)) return VisitResult(current, applied = false)
 
+        store.recordUse(browserId)
         // 직접 새로고침은 현재 경로를 유지한다. 만료된 경우에만 현재 URL을 다시 판정한다.
         // 조회 장애는 전파하여 접속 기록도 롤백한다. 정상적인 미일치만 DIRECT로 본다.
         val inviter = if (current != null && (visit.refresh || visit.expectedGuestId != null)) {

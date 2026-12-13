@@ -39,6 +39,7 @@ internal class Social(
         request.setAttribute("outcome", if (score.applied) "credited" else "duplicate")
         if (score.applied) {
             store.renew(guest.id, now)
+            store.recordUse(key)
             response.issue(browser)
         }
         return score

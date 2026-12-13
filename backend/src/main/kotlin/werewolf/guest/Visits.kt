@@ -45,7 +45,7 @@ internal class Visits(
     fun visit(@RequestBody entry: Entry, request: HttpServletRequest, response: HttpServletResponse): State {
         val member = grants.current(request, lock = true)
         if (member != null) {
-            grants.interact(entry.requestId)
+            if (entry.order == 0L) grants.interact(entry.requestId)
             return snapshot(request)
         }
         val browser = request.requireBrowser()

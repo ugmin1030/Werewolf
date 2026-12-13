@@ -180,7 +180,7 @@ class CommunityTest {
         val (browser, _) = guest(link(other))
         guests.confirm(browser, Visit(id(),2,invitation=link(root)))
         val child = join(browser)
-        join(guest(link(root)).first)
+        val sibling = join(guest(link(root)).first)
         var leaf = child
         repeat(12) { leaf = join(guest(link(leaf)).first) }
         val ranks = context.getBean(InfectionRanking::class.java).results().associateBy { it.member }
@@ -189,6 +189,14 @@ class CommunityTest {
         assertEquals(12L, ranks.getValue(child).descendants)
         assertEquals(0L, ranks.getValue(leaf).direct)
         assertEquals(0L, ranks.getValue(other).descendants)
+        // 다른 테스트에서 만든 독립 시조가 있어도 실제 전체 집합에서 앞선 사람 수로 순위를 확인한다.
+        for (entry in ranks.values) {
+            assertEquals(1L + ranks.values.count { it.direct > entry.direct }, entry.directRank)
+            assertEquals(1L + ranks.values.count { it.descendants > entry.descendants }, entry.totalRank)
+        }
+        assertEquals(ranks.getValue(leaf).directRank, ranks.getValue(sibling).directRank)
+        assertEquals(ranks.getValue(leaf).totalRank, ranks.getValue(other).totalRank)
+        assertTrue(ranks.getValue(child).directRank > ranks.getValue(root).directRank)
         jdbc.queryForList("EXPLAIN (ANALYZE,BUFFERS) " + InfectionRanking.QUERY, String::class.java)
             .filterNotNull().filter { it.contains("Execution Time") || it.contains("Recursive Union") }.forEach(::println)
     }
@@ -271,5 +279,80 @@ class CommunityTest {
         val bucket = id().toString()
         a.limit(bucket,1)
         assertEquals("RATE",assertThrows(Rejected::class.java) { b.limit(bucket,1) }.code)
+    }
+
+    @Test
+    fun `recent usage and signup survive pruning but stale bindings are removed without the receipt`() {
+        val (browser, g) = guest()
+        val request = id()
+        val key = id()
+        val digest = browser.digest()
+        fun age() {
+            jdbc.update("""UPDATE guest_browser SET issued_at=now()-interval '10 days',
+                last_activity_at=now()-interval '10 days' WHERE identifier_hash=?""", digest)
+            jdbc.update("""UPDATE guest_visit SET confirmed_at=now()-interval '10 days'
+                WHERE browser_id=(SELECT browser_id FROM guest_browser WHERE identifier_hash=?)""", digest)
+        }
+        fun bindings() = jdbc.queryForObject("SELECT count(*) FROM guest_browser WHERE identifier_hash=?", Int::class.java, digest)
+        val cleanup = context.getBean(Cleanup::class.java)
+        fun sweep() { jdbc.execute("DELETE FROM cleanup_run"); cleanup.run() }
+        age()
+        val click = activity.click(g.id, false, request)
+        val member = join(browser, key=key)
+        sweep()
+        assertEquals(1, bindings())
+        assertTrue(registration.completed(key,browser) == member)
+        assertThrows(Rejected::class.java) { registration.completed(key,browser,"different") }
+        assertEquals(click.copy(actor=member, applied=false), activity.click(member,true,request))
+
+        // 활성 세대가 없어도 인증 발급이 잡고 있는 브라우저 잠금을 건너뛴다.
+        age()
+        val tx = org.springframework.transaction.support.TransactionTemplate(context.getBean(PlatformTransactionManager::class.java))
+        Executors.newSingleThreadExecutor().use { worker ->
+            tx.executeWithoutResult {
+                checkNotNull(context.getBean(GuestStore::class.java).lockBrowser(digest))
+                check(registration.completed(key,browser) == member)
+                worker.submit { sweep() }.get(25,TimeUnit.SECONDS)
+                assertEquals(1,bindings())
+            }
+        }
+        sweep()
+        assertEquals(0,bindings())
+        assertTrue(registration.completed(key,browser) == member)
+        assertEquals(1,activity.diary(member).size)
+        assertFalse(activity.click(member,true,request).applied)
+    }
+
+    @Test
+    fun `exhausted owner still replays while new work waits without spending a revision`() {
+        val (_, g) = guest()
+        val first = id()
+        val receipt = activity.click(g.id,false,first)
+        val request = id()
+        jdbc.update("UPDATE activity_owner SET click_ready_at=now()+interval '1 minute' WHERE guest_id=?",g.id)
+        assertEquals(receipt.copy(applied=false),activity.click(g.id,false,first))
+        val error = assertThrows(Rejected::class.java) { activity.click(g.id,false,request) }
+        assertEquals(429,error.status)
+        assertEquals(1,jdbc.queryForObject("""SELECT count(*) FROM activity_click c JOIN activity_owner USING(owner_id)
+            JOIN diary_entry d ON d.owner_id=c.owner_id AND d.revision=c.revision WHERE guest_id=?""",Int::class.java,g.id))
+        jdbc.update("UPDATE activity_owner SET click_ready_at=now() WHERE guest_id=?",g.id)
+        assertEquals(2L,activity.click(g.id,false,request).revision)
+        assertFalse(activity.click(g.id,false,request).applied)
+    }
+
+    @Test
+    fun `normalized full multibyte password including its final character is verified`() {
+        val credentials = context.getBean(CredentialsService::class.java)
+        val stem = " " + "🐺".repeat(61)
+        val pass = stem + "가 "
+        val encoded = credentials.encode(pass)
+        assertTrue(encoded != credentials.encode(pass))
+        val name = nickname()
+        val user = registration.create(guest().first, id(), name, encoded, null)
+        fun login(value: String) = credentials.login(werewolf.auth.Credentials(name,value)).id
+        assertTrue(user == login(stem + "가 "))
+        for (changed in listOf(stem + "가!", pass.trim(), pass+"!")) {
+            assertEquals("LOGIN",assertThrows(Rejected::class.java) { login(changed) }.code)
+        }
     }
 }

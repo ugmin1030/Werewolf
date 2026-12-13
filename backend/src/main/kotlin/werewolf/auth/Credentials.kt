@@ -7,6 +7,7 @@ import java.util.concurrent.Semaphore
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.security.crypto.argon2.Argon2PasswordEncoder
 import org.springframework.stereotype.Service
+import werewolf.guest.BrowserIdentifier
 import werewolf.web.Rejected
 
 /** 원문과 해시는 toString에 포함하지 않는다. 로그인·가입에서 같은 정규화를 사용한다. */
@@ -34,6 +35,14 @@ internal class CredentialsService(private val jdbc: JdbcClient) {
     private val encoder = Argon2PasswordEncoder(16, 32, 1, 19456, 2)
     private val slots = Semaphore(2)
     private val dummy by lazy { encoder.encode(UUID.randomUUID().toString()) }
+
+    /** 등록된 브라우저의 예산을 먼저 검사해 한 곳의 반복 실패가 공통 해시 예산을 전부 쓰지 못하게 한다. */
+    fun admit(browser: BrowserIdentifier) {
+        val id = jdbc.sql("SELECT browser_id FROM guest_browser WHERE identifier_hash=?")
+            .param(browser.digest()).query(Long::class.java).optional().orElseThrow { Rejected("BROWSER") }
+        limit("browser:$id", 12)
+        limit("auth", 60)
+    }
 
     fun limit(key: String, max: Int) {
         val attempts = jdbc.sql(

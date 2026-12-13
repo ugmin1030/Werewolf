@@ -60,6 +60,39 @@ class GuestMigrationTest {
         verifySession(id, marker)
     }
 
+    @Test
+    fun `V6 upgrade preserves grants guest usage transfer and activity receipts`() {
+        Flyway.configure().dataSource(dataSource).target("6").load().migrate()
+        val marker = UUID.randomUUID().toString()
+        val session = saveSession(repository(),marker)
+        jdbc.execute("""BEGIN;
+            INSERT INTO guest_browser(identifier_hash,issued_at)
+                VALUES (sha256('old'::bytea),now()-interval '10 days'),(sha256('live'::bytea),now()-interval '10 days');
+            INSERT INTO guest_account(browser_id,route,last_used_at,expires_at)
+                VALUES (2,'DIRECT',now()-interval '1 hour',now()+interval '167 hours');
+            INSERT INTO member_account(nickname,password_hash) VALUES ('V6','disabled');
+            INSERT INTO infection SELECT member_id,NULL FROM member_account;
+            INSERT INTO login_grant(member_id) SELECT member_id FROM member_account;
+            INSERT INTO registration SELECT gen_random_uuid(),sha256('old'::bytea),gen_random_uuid(),member_id,now() FROM member_account;
+            INSERT INTO activity_owner(member_id,score,revision) SELECT member_id,5,1 FROM member_account;
+            INSERT INTO activity_click SELECT owner_id,gen_random_uuid(),1,5,5 FROM activity_owner WHERE member_id IS NOT NULL;
+            INSERT INTO diary_entry SELECT owner_id,1,'보존' FROM activity_click;
+            COMMIT;""")
+        fun snapshot() = listOf("member_account","infection","login_grant","activity_click","diary_entry").map {
+            jdbc.queryForObject("SELECT md5(row_to_json(t)::text) FROM $it t",String::class.java)
+        }
+        val before = snapshot()
+        assertEquals(1,Flyway.configure().dataSource(dataSource).load().migrate().migrationsExecuted)
+        verifyVersions()
+        verifySession(session,marker)
+        assertTrue(before == snapshot())
+        assertEquals(2,jdbc.queryForObject(
+            "SELECT count(*) FROM guest_browser WHERE last_activity_at>now()-interval '2 hours'",Int::class.java))
+        assertEquals(1,jdbc.queryForObject("""SELECT count(*) FROM registration r JOIN activity_owner a USING(member_id)
+            JOIN member_account m USING(member_id) WHERE a.score=5 AND a.revision=1 AND m.nickname='V6'
+            AND r.invitation_digest IS NULL AND a.click_ready_at='-infinity'""",Int::class.java))
+    }
+
     private fun verifySession(id: String, marker: String) {
 
         val sessions: SessionRepository<out Session> = repository()
@@ -68,7 +101,7 @@ class GuestMigrationTest {
         assertTrue(restored.getAttribute<String>("marker") == marker)
     }
 
-    private val latest = 6
+    private val latest = 7
 
     private fun verifyVersions(through: Int = latest) {
         val versions = jdbc.queryForList(

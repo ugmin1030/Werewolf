@@ -54,9 +54,9 @@ internal class Observability(
             "state" -> "자동 조회. __Host-XSRF-TOKEN 발급. 활동 기한을 갱신하지 않는다."
             "prepare" -> "미등록 브라우저에서만 __Host-werewolf-guest 발급. 계정 생성 없음."
             "visit" -> "브라우저 쿠키와 서버가 반환한 next 필수. 재시도는 동일 요청 ID·순서 사용."
-            "register" -> "닉네임 형식 → 중복 → 비밀번호. 동일 ID는 귀속 확인과 재인증 후 복구."
+            "register" -> "닉네임 형식 → 중복 → 비밀번호. 동일 ID는 원래 브라우저·입력과 자격 증명 확인 후 인증만 복구한다. 새 게스트는 합산 없이 종료."
             "login" -> "브라우저 쿠키 필수. 성공하면 게스트를 종료하고 회원 세션을 발급한다."
-            "click" -> "actor는 현재 계정과 일치해야 한다. 동일 requestId 재시도는 최초 결과 반환."
+            "click" -> "actor는 현재 계정과 일치해야 한다. 동일 requestId는 예산 차감 없이 최초 결과를 반환한다. 신규 요청은 소유자별 최대 120건의 여유와 초당 20건의 회복 한도를 공유한다."
             "board", "diary" -> "유효한 __Host-werewolf-member 회원 세션 전용."
             else -> op.description
         }
@@ -68,7 +68,7 @@ internal class Observability(
         mapOf(
             "400" to "NAME, LENGTH, CHARACTER, INPUT", "401" to "LOGIN, LOGIN_REQUIRED, EXPIRED",
             "403" to "DENIED", "409" to "BROWSER, ORDER, STALE, TAKEN, REUSED",
-            "429" to "RATE", "503" to "RETRY. 같은 ID로 재시도",
+            "429" to "RATE. 신규 클릭은 반영되지 않으며 같은 ID로 재시도 가능. 인증은 브라우저별 분당 12건, 공통 60건.", "503" to "RETRY. 같은 ID로 재시도",
         ).forEach { (code, description) -> op.responses.addApiResponse(code, ApiResponse().description(description)) }
         op
     }

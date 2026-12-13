@@ -100,6 +100,12 @@ internal class GuestStore(private val jdbc: JdbcClient) {
             """,
         ).param("id", id).param("now", Timestamp.from(now)).query(guestRow).single()
 
+    /** 호출자가 브라우저 행을 잠근 상태에서 새 이용이 확정된 경우에만 호출한다. */
+    fun recordUse(browserId: Long) {
+        check(jdbc.sql("UPDATE guest_browser SET last_activity_at=clock_timestamp() WHERE browser_id=?")
+            .param(browserId).update() == 1)
+    }
+
     fun end(id: UUID, now: Instant) {
         val rows = jdbc.sql("UPDATE guest_account SET ended_at = ? WHERE guest_id = ? AND ended_at IS NULL")
             .param(Timestamp.from(now)).param(id).update()
