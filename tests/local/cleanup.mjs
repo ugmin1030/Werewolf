@@ -30,6 +30,21 @@ try {
   await c.call("/api/clicks",click);
   await c.call("/api/register",{nickname:"보존"+randomUUID().slice(0,8),password:randomBytes(22).toString("hex"),requestId:randomUUID()});
   const before=await c.state();
+  const recovery=new Client(), pending=await recovery.visit(before.invitation);
+  const data={nickname:"지연"+randomUUID().slice(0,8),password:randomBytes(18).toString("hex"),requestId:randomUUID()};
+  const id="(SELECT browser_id FROM guest_account WHERE guest_id='"+pending.actor+"')";
+  const recent=()=>sql("SELECT last_activity_at FROM guest_browser WHERE browser_id="+id);
+  sql("UPDATE guest_browser SET issued_at=now()-interval '10 days',last_activity_at=now()-interval '10 days' WHERE browser_id="+id+
+      ";UPDATE guest_visit SET confirmed_at=now()-interval '10 days' WHERE browser_id="+id);
+  const prior=recent();
+  const attempt={actor:pending.actor,requestId:randomUUID()};
+  const approved=(await recovery.call("/api/clicks",attempt)).value;
+  const used=recent();
+  await recovery.call("/api/clicks",attempt);
+  assert.ok(used!==prior && used===recent());
+  sql("ALTER TABLE spring_session_attributes ADD CONSTRAINT test_pause CHECK(false) NOT VALID");
+  try { await recovery.call("/api/register",data,503); }
+  finally { sql("ALTER TABLE spring_session_attributes DROP CONSTRAINT test_pause"); }
   const n=sql(business);
   assert.equal(sql(rows),"0");
   sql(`BEGIN;
@@ -63,7 +78,13 @@ try {
   console.log("surviving scheduler",metrics(other));
   assert.equal((await c.call("/api/diary")).value.length,1);
   assert.ok(!(await c.call("/api/clicks",{...click,actor:before.actor})).value.applied);
-  console.log("ok cleanup, slot, ownership and duplicate prevention");
+  assert.equal(sql("SELECT count(*) FROM guest_account WHERE guest_id='"+pending.actor+"'"),"0");
+  assert.equal(sql("SELECT count(*) FROM guest_browser b JOIN registration r ON b.identifier_hash=r.browser_hash WHERE r.request_id='"+data.requestId+"'"),"1");
+  await recovery.call("/api/register",data);
+  const recovered=await recovery.state();
+  assert.ok(recovered.nickname===data.nickname && recovered.score===approved.score && recovered.revision===1);
+  assert.ok(!(await recovery.call("/api/clicks",{...attempt,actor:recovered.actor})).value.applied);
+  console.log("ok cleanup, slot, ownership, duplicate prevention, recent click and interrupted registration");
 } catch (e) {
   console.error(e.name,e.stack?.split("\n").filter(l=>l.includes("cleanup.mjs:")).map(l=>l.match(/mjs:\d+/)?.[0]));process.exitCode=1;
 } finally {

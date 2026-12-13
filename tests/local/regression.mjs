@@ -93,7 +93,9 @@ async function run() {
   console.log("ok account isolation, activity versus polling, idle and absolute expiry, session replacement");
 
   const pending = new Client(), existing = new Client(), retry = account();
-  await pending.visit();
+  const g1=await pending.visit(member.invitation);
+  const originalClick={actor:g1.actor,requestId:randomUUID()};
+  const approved=(await pending.call("/api/clicks",originalClick)).value;
   const before = await existing.visit();
   const pendingSnapshot = copy(pending);
   sql("ALTER TABLE spring_session_attributes ADD CONSTRAINT test_block CHECK(false) NOT VALID");
@@ -106,14 +108,48 @@ async function run() {
   } finally { sql("ALTER TABLE spring_session_attributes DROP CONSTRAINT test_block"); }
   assert.ok((await existing.state()).actor === before.actor);
   assert.equal(sql("SELECT count(*) FROM member_account WHERE nickname='"+retry.nickname+"'"),"1");
+  assert.ok(!(await pendingSnapshot.state()).actor);
+  const g2=await pendingSnapshot.visit();
+  await pendingSnapshot.call("/api/clicks",{actor:g2.actor,requestId:randomUUID()});
+  await pendingSnapshot.call("/api/register",{...retry,invitation:member.invitation},409);
+  await pendingSnapshot.call("/api/register",{...retry,password:retry.password.trim()},401);
+  await pendingSnapshot.call("/api/register",{...acc,requestId:retry.requestId},409);
+  await other.call("/api/register",retry,409);
+  sql("ALTER TABLE spring_session_attributes ADD CONSTRAINT test_retry CHECK(false) NOT VALID");
+  try { await pendingSnapshot.call("/api/register",retry,503); }
+  finally { sql("ALTER TABLE spring_session_attributes DROP CONSTRAINT test_retry"); }
+  assert.ok((await pendingSnapshot.state()).actor===g2.actor);
+  const restored=copy(pendingSnapshot);
   await pendingSnapshot.call("/api/register",retry);
-  assert.ok((await pendingSnapshot.state()).nickname === retry.nickname);
+  // A second snapshot didn't receive the first success response.
+  await restored.call("/api/register",retry);
+  const authenticated=await restored.state();
+  assert.ok(authenticated.nickname===retry.nickname && authenticated.score===approved.score && authenticated.revision===1);
+  assert.ok(!(await restored.call("/api/clicks",{...originalClick,actor:authenticated.actor})).value.applied);
+  assert.ok((await restored.call("/api/diary")).value.length===1);
+  assert.equal(sql("SELECT count(*) FROM registration r JOIN infection i USING(member_id) JOIN activity_owner a USING(member_id) WHERE r.member_id='"+authenticated.actor+"' AND r.old_guest='"+g1.actor+"' AND i.parent_id='"+member.actor+"' AND a.revision=1"),"1");
+  assert.equal(sql("SELECT count(*) FROM guest_account WHERE guest_id='"+g2.actor+"' AND ended_at IS NULL"),"0");
+  sql("UPDATE login_grant SET active_at=now()-interval '31 min' WHERE member_id='"+authenticated.actor+"'");
+  await restored.call("/api/state",undefined,401);
+  const g3=await restored.visit();
+  assert.ok(g3.actor && g3.actor!==g2.actor && g3.actor!==g1.actor && g3.revision===0);
+  console.log("ok failed recovery retains G2, retried G1 once, changed credentials/browser refused, fresh G3");
   await existing.call("/api/login",acc);
   assert.ok((await existing.state()).actor === member.actor);
   console.log("ok injected JDBC session failure, guest rollback on login, signup recovery");
 
   const limiter = new Client();
-  await limiter.visit();
+  const limited=await limiter.visit();
+  const key="(SELECT 'browser:'||browser_id FROM guest_account WHERE guest_id='"+limited.actor+"')";
+  sql("INSERT INTO auth_attempt VALUES ("+key+",date_trunc('minute',clock_timestamp()),12)");
+  const isolated=await Promise.all([limiter.call("/api/login",acc,429),limiter.call("/api/login",acc,429)]);
+  assert.equal(new Set(isolated.map(r=>r.instance)).size,2);
+  const clean=new Client();
+  await clean.visit();
+  await clean.call("/api/login",acc);
+  assert.ok((await clean.state()).actor===member.actor);
+  console.log("ok one browser limited on both replicas, independent login succeeds");
+  sql("DELETE FROM auth_attempt WHERE bucket="+key);
   sql("UPDATE auth_attempt SET attempts=60,period=date_trunc('minute',clock_timestamp()) WHERE bucket='auth'");
   try {
     const attempts = await Promise.all([limiter.call("/api/login",acc,429),limiter.call("/api/login",acc,429)]);
