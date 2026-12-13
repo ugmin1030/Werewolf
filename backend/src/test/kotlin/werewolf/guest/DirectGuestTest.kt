@@ -37,7 +37,7 @@ class DirectGuestTest {
     fun `the end of the 168 hour interval is exclusive`() {
         val start = Instant.parse("2026-12-01T00:00:00Z")
         val expiry = start.plus(Duration.ofHours(168))
-        val guest = DirectGuest(UUID.randomUUID(), start, expiry)
+        val guest = Guest(UUID.randomUUID(), start, expiry)
         assertTrue(guest.isValidAt(expiry.minusNanos(1)))
         assertFalse(guest.isValidAt(expiry))
         assertFalse(guest.isValidAt(expiry.plusNanos(1)))
@@ -45,7 +45,7 @@ class DirectGuestTest {
 
     @Test
     fun `visit order starts above zero`() {
-        assertThrows(IllegalArgumentException::class.java) { DirectVisit(UUID.randomUUID(), 0) }
-        assertThrows(IllegalArgumentException::class.java) { DirectVisit(UUID.randomUUID(), -1) }
+        assertThrows(IllegalArgumentException::class.java) { Visit(UUID.randomUUID(), 0) }
+        assertThrows(IllegalArgumentException::class.java) { Visit(UUID.randomUUID(), -1) }
     }
 }

@@ -12,6 +12,9 @@ import org.springframework.stereotype.Repository
 /** 모든 앱이 같은 시계로 판정한다. 테스트에서는 만료 경계의 한 시점에 고정할 수 있다. */
 internal fun interface GuestClock {
     fun now(): Instant
+
+    // 기본 조회는 SQL 안에서 시각을 판정한다. 테스트만 고정한 시각을 제공한다.
+    fun fixedForRead(): Instant? = null
 }
 
 @Component
@@ -25,10 +28,11 @@ internal class PostgresGuestClock(private val jdbc: JdbcClient) : GuestClock {
 @Repository
 internal class GuestStore(private val jdbc: JdbcClient) {
     private val guestRow = RowMapper { row, _ ->
-        DirectGuest(
+        Guest(
             id = row.getObject("guest_id", UUID::class.java),
             lastUsedAt = row.getTimestamp("last_used_at").toInstant(),
             expiresAt = row.getTimestamp("expires_at").toInstant(),
+            inviter = row.getObject("inviter_id", UUID::class.java),
         )
     }
 
@@ -42,25 +46,26 @@ internal class GuestStore(private val jdbc: JdbcClient) {
         jdbc.sql("SELECT browser_id FROM guest_browser WHERE identifier_hash = ? FOR UPDATE")
             .param(hash).query(Long::class.javaObjectType).optional().orElse(null)
 
-    fun findOpen(hash: ByteArray): DirectGuest? =
+    fun findOpen(hash: ByteArray, fixed: Instant?): Guest? =
         jdbc.sql(
             """
-            SELECT g.guest_id, g.last_used_at, g.expires_at
+            SELECT g.guest_id, g.last_used_at, g.expires_at, g.inviter_id
             FROM guest_browser b JOIN guest_account g USING (browser_id)
             WHERE b.identifier_hash = ? AND g.ended_at IS NULL
+              AND g.expires_at > COALESCE(CAST(? AS timestamptz), clock_timestamp())
             """,
-        ).param(hash).query(guestRow).optional().orElse(null)
+        ).param(hash).param(fixed?.let(Timestamp::from)).query(guestRow).optional().orElse(null)
 
-    fun lockOpen(browserId: Long): DirectGuest? =
+    fun lockOpen(browserId: Long): Guest? =
         jdbc.sql(
             """
-            SELECT guest_id, last_used_at, expires_at FROM guest_account
+            SELECT guest_id, last_used_at, expires_at, inviter_id FROM guest_account
             WHERE browser_id = ? AND ended_at IS NULL FOR UPDATE
             """,
         ).param(browserId).query(guestRow).optional().orElse(null)
 
     /** 브라우저 잠금으로 순서 비교를 직렬화하고, 이미 적용한 요청 ID는 고유 키로 거른다. */
-    fun recordNewVisit(browserId: Long, visit: DirectVisit): Boolean =
+    fun recordNewVisit(browserId: Long, visit: Visit): Boolean =
         jdbc.sql(
             """
             INSERT INTO guest_visit (browser_id, request_id, visit_order)
@@ -75,22 +80,23 @@ internal class GuestStore(private val jdbc: JdbcClient) {
             .param("sequence", visit.order)
             .update() == 1
 
-    fun create(browserId: Long, now: Instant): DirectGuest =
+    fun create(browserId: Long, now: Instant, inviter: UUID?): Guest =
         jdbc.sql(
             """
-            INSERT INTO guest_account (browser_id, route, last_used_at, expires_at)
-            VALUES (:browser, 'DIRECT', :now, CAST(:now AS timestamptz) + INTERVAL '168 hours')
-            RETURNING guest_id, last_used_at, expires_at
+            INSERT INTO guest_account (browser_id, route, inviter_id, last_used_at, expires_at)
+            VALUES (:browser, :route, :inviter, :now, CAST(:now AS timestamptz) + INTERVAL '168 hours')
+            RETURNING guest_id, last_used_at, expires_at, inviter_id
             """,
-        ).param("browser", browserId).param("now", Timestamp.from(now)).query(guestRow).single()
+        ).param("browser", browserId).param("route", if (inviter == null) "DIRECT" else "INVITE")
+            .param("inviter", inviter).param("now", Timestamp.from(now)).query(guestRow).single()
 
-    fun renew(id: UUID, now: Instant): DirectGuest =
+    fun renew(id: UUID, now: Instant): Guest =
         jdbc.sql(
             """
             UPDATE guest_account
             SET last_used_at = :now, expires_at = CAST(:now AS timestamptz) + INTERVAL '168 hours'
             WHERE guest_id = :id AND ended_at IS NULL
-            RETURNING guest_id, last_used_at, expires_at
+            RETURNING guest_id, last_used_at, expires_at, inviter_id
             """,
         ).param("id", id).param("now", Timestamp.from(now)).query(guestRow).single()
 

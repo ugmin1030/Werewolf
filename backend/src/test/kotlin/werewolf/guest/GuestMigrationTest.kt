@@ -26,9 +26,9 @@ class GuestMigrationTest {
     private val jdbc by lazy { JdbcTemplate(dataSource) }
 
     @Test
-    fun `a blank database applies both migrations in order`() {
+    fun `a blank database applies all migrations in order`() {
         val result = Flyway.configure().dataSource(dataSource).load().migrate()
-        assertEquals(2, result.migrationsExecuted)
+        assertEquals(latest, result.migrationsExecuted)
         verifyVersions()
     }
 
@@ -38,9 +38,29 @@ class GuestMigrationTest {
         assertFalse(jdbc.queryForObject("SELECT to_regclass('guest_account') IS NOT NULL", Boolean::class.java)!!)
         val marker = UUID.randomUUID().toString()
         val id = saveSession(repository(), marker)
-        val migration = Flyway.configure().dataSource(dataSource).load().migrate()
+        val migration = Flyway.configure().dataSource(dataSource).target("2").load().migrate()
         assertEquals(1, migration.migrationsExecuted)
+        verifyVersions(2)
+        verifySession(id, marker)
+        val browser = jdbc.queryForObject(
+            "INSERT INTO guest_browser(identifier_hash) VALUES (?) RETURNING browser_id",
+            Long::class.java, ByteArray(32),
+        )
+        val guest = jdbc.queryForObject(
+            """INSERT INTO guest_account(browser_id,route,last_used_at,expires_at)
+               VALUES (?, 'DIRECT', now(), now() + interval '168 hours') RETURNING guest_id""",
+            UUID::class.java, browser,
+        )
+        Flyway.configure().dataSource(dataSource).load().migrate()
         verifyVersions()
+        assertEquals(1, jdbc.queryForObject(
+            "SELECT count(*) FROM guest_account WHERE guest_id=? AND route='DIRECT' AND inviter_id IS NULL",
+            Int::class.java, guest,
+        ))
+        verifySession(id, marker)
+    }
+
+    private fun verifySession(id: String, marker: String) {
 
         val sessions: SessionRepository<out Session> = repository()
         val restored = checkNotNull(sessions.findById(id))
@@ -48,12 +68,14 @@ class GuestMigrationTest {
         assertTrue(restored.getAttribute<String>("marker") == marker)
     }
 
-    private fun verifyVersions() {
+    private val latest = 3
+
+    private fun verifyVersions(through: Int = latest) {
         val versions = jdbc.queryForList(
             "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank",
             String::class.java,
         )
-        assertEquals(listOf("1", "2"), versions)
+        assertEquals((1..through).map { it.toString() }, versions)
     }
 
     private fun repository() = JdbcIndexedSessionRepository(jdbc, TransactionTemplate(JdbcTransactionManager(dataSource)))

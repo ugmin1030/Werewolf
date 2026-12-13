@@ -39,6 +39,7 @@ internal class TestGuestClock(private val database: PostgresGuestClock) : GuestC
     @Volatile
     var fixed: Instant? = null
 
+    override fun fixedForRead(): Instant? = fixed
     override fun now(): Instant = fixed ?: database.now()
 }
 
@@ -52,7 +53,7 @@ class DirectGuestIntegrationTest {
     }
 
     private lateinit var app: ConfigurableApplicationContext
-    private lateinit var service: DirectGuestService
+    private lateinit var service: GuestService
     private lateinit var clock: TestGuestClock
     private lateinit var jdbc: JdbcTemplate
     private lateinit var contention: PostgresContention
@@ -72,7 +73,7 @@ class DirectGuestIntegrationTest {
             "--spring.flyway.password=${postgres.password}",
             "--spring.datasource.hikari.schema=public", "--spring.flyway.schemas=public",
         )
-        service = app.getBean(DirectGuestService::class.java)
+        service = app.getBean(GuestService::class.java)
         clock = app.getBean(TestGuestClock::class.java)
         jdbc = app.getBean(JdbcTemplate::class.java)
         contention = PostgresContention(jdbc, app.getBean(PlatformTransactionManager::class.java))
@@ -359,9 +360,100 @@ class DirectGuestIntegrationTest {
         assertTrue(rows.none { checkNotNull(it).contains(raw) })
     }
 
-    private fun visit(order: Long, target: UUID? = null) = DirectVisit(UUID.randomUUID(), order, target)
+    private fun member(): Pair<UUID, String> {
+        val id = UUID.randomUUID()
+        val code = UUID.randomUUID()
+        jdbc.update(
+            "INSERT INTO member_account (member_id,nickname,password_hash,invitation) VALUES (?,?,?,?)",
+            id, id.toString().take(8), "disabled", code,
+        )
+        return id to code.toString()
+    }
 
-    private fun confirm(order: Long, target: UUID? = null): DirectGuest {
+    @Test
+    fun `external invitations replace a guest once per route while refresh preserves the current route`() {
+        val (a, codeA) = member()
+        val (b, codeB) = member()
+        fun open(order: Long, code: String?, refresh: Boolean = false): Guest =
+            checkNotNull(service.confirm(browser, visit(order).copy(invitation = code, refresh = refresh)).guest)
+
+        val direct = confirm(1)
+        val first = open(2, codeA)
+        assertNotEquals(direct.id, first.id)
+        assertEquals(a, first.inviter)
+        assertEquals(first.id, open(3, codeA).id)
+        val changed = open(4, codeB)
+        assertEquals(b, changed.inviter)
+        assertNotEquals(first.id, changed.id)
+        assertEquals(changed.id, open(5, codeA, refresh = true).id)
+        val returned = open(6, codeA)
+        assertNotEquals(first.id, returned.id)
+        assertEquals(a, returned.inviter)
+        val invalid = open(7, UUID.randomUUID().toString())
+        assertNull(invalid.inviter)
+        assertNotEquals(returned.id, invalid.id)
+        assertEquals(invalid.id, open(8, "invalid").id)
+        val invited = open(9, codeA)
+        clock.fixed = invited.expiresAt
+        val after = open(10, codeB, refresh = true)
+        assertNotEquals(invited.id, after.id)
+        assertEquals(b, after.inviter)
+        assertNull(confirm(11).inviter)
+        assertEquals(1, guestCount(openOnly = true))
+    }
+
+    @Test
+    fun `an invitation database error cannot erase the previous guest or consume the request`() {
+        val (parent, code) = member()
+        val current = confirm(1)
+        val request = visit(2).copy(invitation = code)
+        jdbc.execute("ALTER TABLE member_account RENAME TO unavailable_member")
+        try {
+            assertThrows(DataAccessException::class.java) { service.confirm(browser, request) }
+        } finally {
+            jdbc.execute("ALTER TABLE unavailable_member RENAME TO member_account")
+        }
+        assertEquals(current, service.current(browser))
+        assertEquals(1, visitCount())
+        val invited = service.confirm(browser, request)
+        assertEquals(parent, invited.guest?.inviter)
+        assertEquals(invited.copy(applied = false), service.confirm(browser, request))
+    }
+
+    @Test
+    fun `an older competing invitation cannot roll back the newer path`() {
+        val (_, a) = member()
+        val (parent, b) = member()
+        confirm(1)
+        val (winner, stale) = contention.race(
+            first = { service.confirm(browser, visit(3).copy(invitation = b)) },
+            second = { service.confirm(browser, visit(2).copy(invitation = a)) },
+        )
+        assertTrue(winner.applied)
+        assertFalse(stale.applied)
+        assertEquals(parent, service.current(browser)?.inviter)
+        assertEquals(2, guestCount())
+        assertEquals(1, guestCount(openOnly = true))
+    }
+
+    @Test
+    fun `a failed invitation switch leaves the original valid guest intact`() {
+        val original = confirm(1)
+        val (_, code) = member()
+        val request = visit(2).copy(invitation = code)
+        jdbc.execute("ALTER TABLE guest_account ADD CONSTRAINT fail_invite CHECK (route = 'DIRECT') NOT VALID")
+        try {
+            assertThrows(DataAccessException::class.java) { service.confirm(browser, request) }
+        } finally {
+            jdbc.execute("ALTER TABLE guest_account DROP CONSTRAINT fail_invite")
+        }
+        assertEquals(original, service.current(browser))
+        assertTrue(service.confirm(browser, request).applied)
+    }
+
+    private fun visit(order: Long, target: UUID? = null) = Visit(UUID.randomUUID(), order, target)
+
+    private fun confirm(order: Long, target: UUID? = null): Guest {
         val result = service.confirm(browser, visit(order, target))
         assertTrue(result.applied)
         return checkNotNull(result.guest)
