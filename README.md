@@ -1,85 +1,68 @@
 # 늑대인간 감염시키기
 
-게스트로 사회생활을 하고, 쌓은 인간성과 일기를 회원으로 이어 받는 로컬 전용 웹 애플리케이션이다. 초대 없이 가입할 수 있으며 유효한 링크를 통해 가입하면 초대한 회원을 최초 감염원으로 기록한다.
+늑대인간을 누르면 이웃과의 사건 하나가 일기에 남고 인간성이 오른다. 가입하면 지금까지의 점수와 최근 일기를 이어 받는다. 내 닉네임을 누르면 재사용할 수 있는 초대 링크를 복사한다. 초대 없이 가입해도 된다.
 
-[서비스 설계](docs/service-design.md) · [진행 상황과 재개 방법](docs/progress.md) · [자산과 이용 조건](docs/assets.md)
+[서비스 정책](docs/service-design.md) · [실행 구조와 API](docs/architecture.md) · [검증 절차](docs/testing.md) · [측정 결과](docs/measurements.md) · [운영과 복구](docs/operations.md) · [자산과 권리](docs/assets.md) · [진행 기록](docs/progress.md)
 
 ## 현재 구현 상태
 
-2-1A에서 Spring Session JDBC의 공유와 복구, PostgreSQL 기반 DIRECT 게스트의 내부 생명주기를 확인했다. React는 최소 진입 화면이다. 이후 상태는 진행 기록에서 관리한다.
+로컬 HTTPS에서 실행하는 React·Kotlin 서비스다. PostgreSQL 17에 게스트 세대·접속 경로·로그인 세션·회원·최초 감염 관계·활동 내역을 저장한다. 같은 앱 이미지 한두 개와 Caddy를 사용한다. 공개 GitHub는 소스와 CI 전용이다. 실제 서비스는 이 PC에서만 접근하도록 구성했다.
+
+게스트도 사회생활에 참여할 수 있다. 게시판과 일기장은 회원 전용이다. 기존 회원으로 로그인하면 게스트 점수를 합산하지 않는다. 게시판에는 인간성 순위만 공개한다. 직접 감염 수와 누적 후손 수의 랭킹은 내부에서 계산한다. 사용자용 계보 화면과 조회 API, 카르텔, 직접 로그아웃은 제공하지 않는다.
 
 ## 로컬 개발
 
-### React 진입 화면
+### 가장 빠른 시작
 
-검증에 사용한 버전은 Node.js 24.15.0과 npm 11.12.1이다. 프로젝트 루트에서 다음 명령을 실행한다. `npm ci`는 `frontend/package-lock.json`에 기록된 버전으로 설치한다. 이 화면은 백엔드나 DB 없이 열 수 있다.
+Windows에서는 PowerShell 7, JDK 21, Node.js 24와 npm, Docker Desktop의 Linux 엔진 및 Compose v2를 사용한다. `JAVA_HOME`과 PATH에서 JDK 21을 선택하고 저장소 루트에서 실행한다. 검증한 호스트 도구는 Microsoft JDK 21.0.10, Gradle Wrapper 9.7.0, Node 24.15.0, npm 11.12.1, Docker 27.5.1, Compose 2.32.4다.
 
 ```powershell
-Set-Location frontend
-npm.cmd ci
-npm.cmd run dev
+./scripts/up.ps1
 ```
 
-개발 서버가 출력한 로컬 URL을 브라우저에서 연다. 기본 주소는 `http://127.0.0.1:5173/`이다. 개발 서버를 `Ctrl+C`로 종료하거나, `frontend/`에서 별도 터미널을 열어 다음 명령을 실행한다.
+의존성 설치와 빌드 후 [로컬 공책 열기](https://127.0.0.1:8443/)로 접속한다. 로컬 CA라 브라우저에서 인증서 신뢰 경고가 나타날 수 있다. 시스템 전체에 CA를 설치하지 않는다. [인증서와 실행 확인](docs/operations.md#실행과-종료)에 루트 파일로 이 서버만 검증하는 명령이 있다. 두 앱을 함께 기동하려면 위 명령에 `-Pair`를 추가한다. 포트는 호스트의 127.0.0.1에만 연다. Docker 포트 게시와 방화벽 변경은 없다.
+
+터미널에서 Ctrl+C로 중계를 종료한 뒤 아래 명령으로 컨테이너를 정리한다. 기존 DB 데이터를 유지하려면 볼륨과 `.local/werewolf/runtime.env`를 함께 보존한다.
 
 ```powershell
+docker compose -p werewolf --env-file .local/werewolf/runtime.env --profile pair --profile monitor down
+```
+
+### 빌드와 회귀
+
+```powershell
+./scripts/verify.ps1
+```
+
+잠금 파일로 설치한 뒤 Vitest, React 프로덕션 빌드, PostgreSQL 17 Testcontainers를 이용하는 전체 백엔드 빌드를 수행한다. OneDrive 밖의 임시 출력 경로를 사용한다. 실행 JAR에 React 진입점, PNG 네 개, WOFF2, 저작권과 OFL 전문이 포함됐는지, 세션 공유 테스트용 코드가 빠졌는지도 검사한다.
+
+```powershell
+# 필요한 경우 개별 실행
+$root = (Get-Location).Path
+Set-Location frontend
+npm.cmd ci --no-fund --no-audit
 npm.cmd test
 npm.cmd run build
-npm.cmd run preview -- --port 4173 --strictPort
+Set-Location ../backend
+$werewolfOutput = Join-Path $env:TEMP 'werewolf-backend-check'
+./gradlew.bat "-PwerewolfBuildDir=$werewolfOutput" "-PfrontendDist=$root/frontend/dist" "-Pkotlin.compiler.execution.strategy=in-process" --no-daemon --no-build-cache --max-workers=2 build --rerun-tasks
+Set-Location ..
 ```
 
-`test`는 Vitest를 한 번 실행한다. `build`는 TypeScript 타입 검사 후 `dist/`를 생성하고, `preview`는 그 산출물을 제공한다. `http://127.0.0.1:4173/`에서 제목을 확인하고 새로고침한다. 개발자 도구의 Console에서 오류를, Network에서 문서·JS·CSS 응답을 확인할 수 있다. macOS와 Linux에서는 `npm.cmd` 대신 `npm`을 사용한다. [Vite 가이드](https://vite.dev/guide/) · [Vitest 가이드](https://vitest.dev/guide/)
-
-### 백엔드 빌드와 PostgreSQL 통합 테스트
-
-- JDK 21이 필요하다. `JAVA_HOME`에 JDK 21 경로를 설정한다. PowerShell에서는 `& "$env:JAVA_HOME\bin\java.exe" -version`으로 Gradle이 사용할 JDK를 확인할 수 있다.
-- 빌드는 `backend/`에 포함된 Gradle Wrapper를 사용한다. 첫 빌드에는 Gradle과 Maven 의존성을 받는 네트워크 연결이 필요하다.
-- 통합 테스트는 실행 중인 Linux Docker 엔진에서 PostgreSQL 17 컨테이너를 시작한다. 첫 실행 시 컨테이너 이미지를 내려받는다.
-
-프로젝트 루트에서 실행한다. 통합 테스트는 앱을 임의의 로컬 포트에서 시작하고, 테스트가 끝나면 앱과 DB 컨테이너를 종료한다.
-
-```powershell
-.\backend\gradlew.bat -p backend build
-```
-
-macOS와 Linux에서는 `sh ./backend/gradlew -p backend build`를 실행한다. 실행 JAR은 `backend/build/libs/`, 테스트 보고서는 `backend/build/reports/tests/test/index.html`에서 확인할 수 있다.
-
-Windows의 OneDrive 폴더에서 Gradle이 이전 산출물을 삭제하지 못하면 `-PwerewolfBuildDir`로 동기화 대상 밖의 출력 경로를 지정할 수 있다. 이 경우 `libs/`와 `reports/tests/test/`는 지정한 경로 아래에 생성된다.
-
-```powershell
-$werewolfOutput = Join-Path $env:LOCALAPPDATA 'Werewolf\backend-build'
-.\backend\gradlew.bat -p backend "-PwerewolfBuildDir=$werewolfOutput" build
-```
-
-이전 테스트 결과나 빌드 캐시를 재사용하지 않고 회귀를 검증하려면 위와 같은 PowerShell 창에서 다음 명령을 실행한다. 클래스별 실행 건수와 실패·오류·건너뜀 수는 `$werewolfOutput/test-results/test/TEST-*.xml`에 기록된다.
-
-```powershell
-.\backend\gradlew.bat -p backend "-PwerewolfBuildDir=$werewolfOutput" --no-build-cache build --rerun-tasks
-```
-
-#### 2-1A 게스트 테스트 재현
-
-Windows의 PowerShell 7에서 프로젝트 루트를 기준으로 실행한다. 아래 JDK 경로는 검증 PC의 예시다. 전용 출력 디렉터리는 OneDrive 밖에 둔다. 첫 테스트 명령은 게스트 패키지만, 다음 명령은 기존 세션 회귀를 포함한 백엔드 전체를 실행한다.
-
-```powershell
-Set-Location backend
-$env:JAVA_HOME = Join-Path $HOME '.jdks/ms-21.0.10'
-$env:Path = "$env:JAVA_HOME\bin;$env:Path"
-$werewolfOutput = Join-Path $env:TEMP 'werewolf-direct-mxlr9mlv\backend-build'
-docker version
-.\gradlew.bat "-PwerewolfBuildDir=$werewolfOutput" "-Pkotlin.compiler.execution.strategy=in-process" --no-daemon --no-build-cache test --tests 'werewolf.guest.*'
-.\gradlew.bat "-PwerewolfBuildDir=$werewolfOutput" "-Pkotlin.compiler.execution.strategy=in-process" --no-daemon --no-build-cache build --rerun-tasks
-```
-
-이 테스트는 Testcontainers의 일회용 PostgreSQL 17을 사용한다. 경합 검증에는 한 DB에 선행·대기·관찰 연결이 동시에 필요하다. `reports/tests/test/index.html`과 `test-results/test/`는 각 실행의 출력 경로 아래에 생성된다. 다음 실행은 이전 실행의 같은 경로에 보고서를 다시 작성한다.
+브라우저로 기능을 확인할 때에는 같은 출처의 Spring Boot API와 보안 쿠키가 필요하다. Vite 개발 서버만으로는 가입과 세션을 확인할 수 없다. DB 접속값과 Flyway 계정은 Compose의 환경 변수로 주입한다. 번들에서 요청하는 경로는 현재 출처를 사용한다.
 
 ## 단계별 개발 계획
 
-G-1·G-2 Git 기준선과 CI → 2-1B 초대 판정과 경로 변경 → 2-1C 게스트 HTTP·쿠키·다중 탭 → 2-2 사회생활·일기 → 2-3 가입·인증·승계 → 2-4 초대와 감염 랭킹 → 2-5 게시판·일기장 → 2-6 React 연결 → 2-7 정리 작업 → Compose·Caddy 및 관측·장애·부하·복원 검증 순이다.
-
-아래 과거 개발 기록의 Azure 계획과 초기 단계 번호는 당시의 판단이다. 현재 운영 대상은 로컬 환경으로 한정한다.
+G-1·G-2 기준선 → 게스트 경로 → HTTPS 접속 → 사회생활 → 가입·승계 → 초대·랭킹 → 게시판·일기장 → React → 정리 → 운용 실험 순서의 실제 결과는 [진행 기록](docs/progress.md)에 모았다. 아래 과거 개발 기록의 Azure 계획과 초기 정책은 당시의 판단이다. 현재 기준은 로컬 실행과 선택적 초대다.
 
 ## 개발 기록
+
+### 2026-12-13~14 · 게스트·회원 서비스와 로컬 운용
+
+- 기존 작업을 보존하고 공개 가능 파일만 선별해 Git 기준선을 세웠다. 검증했던 커밋과 진행 순서는 [진행 기록](docs/progress.md)에 남겼다. Azure 사용 계획은 종료했고 초대 없이 가입할 수 있다.
+- V3~V6에서 초대 경로와 방문 순서, 사회생활·일기, 가입 트랜잭션과 실제 인증을 연결했다. 최초 감염과 활동 승계는 한 번만 확정한다. 가입과 인증 발급을 분리해 후자에 실패해도 재인증으로 복구한다. 세션 저장 실패 실험에서 발견한 잘못된 200 응답은 저장소 재조회로 수정했다.
+- 위 개별 명령으로 JDK 21에서 `--no-build-cache build --rerun-tasks` 38건, Vitest 3건을 통과했다. 실패·오류·건너뜀 0건이다. React, 실행 JAR, Compose 앱에서 손그림 네 개·학교안심 꼬꼬마 R·저작권과 OFL을 확인했다.
+- 두 앱의 동일 요청 경합, Chrome·Edge·Firefox·WebKit의 실제 가입 및 로그인, 회원 인증·승계·초대와 점수·일기를 확인했다. 브라우저에서 관찰하지 못한 조건과 부하·장애·복원 수치는 [측정 기록](docs/measurements.md)에 구분했다. 나머지 항목은 당시 정책을 사용한 과거 개발 기록이다.
 
 ### 2026-12-10 · 1단계
 
