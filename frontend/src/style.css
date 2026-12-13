@@ -1,0 +1,43 @@
+:root {
+  color-scheme: dark;
+  color: #f4ead7;
+  background: #191c20;
+  font-family: system-ui, sans-serif;
+  word-break: keep-all;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  box-sizing: border-box;
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  min-height: 100svh;
+  max-width: 54rem;
+  margin-inline: auto;
+  padding: 3rem clamp(1.5rem, 6vw, 5rem);
+}
+
+h1 {
+  margin: 0;
+  font-family: "Nanum Myeongjo", Batang, serif;
+  font-size: clamp(2.25rem, 6vw, 4.5rem);
+  line-height: 1.25;
+}
+
+main::before {
+  content: "";
+  width: 3rem;
+  margin-bottom: 1.5rem;
+  border-top: 2px solid #be795a;
+}
+
+p {
+  margin: 1rem 0 0;
+  color: #c7c4bc;
+  font-size: 1.125rem;
+  line-height: 1.7;
+}
