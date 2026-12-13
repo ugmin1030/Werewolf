@@ -28,6 +28,10 @@ extra["junit-jupiter.version"] = "5.14.3"
 
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-actuator")
+    implementation("org.springframework.boot:spring-boot-starter-security")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
+    implementation("org.springdoc:springdoc-openapi-starter-webmvc-api:3.3.0")
+    runtimeOnly("io.micrometer:micrometer-registry-prometheus")
     implementation("org.springframework.boot:spring-boot-starter-flyway")
     implementation("org.springframework.boot:spring-boot-starter-session-jdbc")
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
@@ -57,5 +61,12 @@ tasks.withType<Test> {
         val escapedClasspath = classpath.asPath.replace("\\", "\\\\").replace("\"", "\\\"")
         argsFile.writeText("-classpath\n\"$escapedClasspath\"\n")
         systemProperty("werewolf.sessionRestartArgs", argsFile.absolutePath)
+    }
+}
+
+// 테스트는 별도의 프론트엔드 작업 디렉터리에 의존하지 않는다.
+tasks.processResources {
+    providers.gradleProperty("frontendDist").orNull?.let { dist ->
+        from(file(dist)) { into("static") }
     }
 }

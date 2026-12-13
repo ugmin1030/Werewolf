@@ -364,7 +364,9 @@ class DirectGuestIntegrationTest {
         val id = UUID.randomUUID()
         val code = UUID.randomUUID()
         jdbc.update(
-            "INSERT INTO member_account (member_id,nickname,password_hash,invitation) VALUES (?,?,?,?)",
+            """WITH m AS (INSERT INTO member_account (member_id,nickname,password_hash,invitation)
+               VALUES (?,?,?,?) RETURNING member_id)
+               INSERT INTO infection(member_id) SELECT member_id FROM m""",
             id, id.toString().take(8), "disabled", code,
         )
         return id to code.toString()

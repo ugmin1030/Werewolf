@@ -68,7 +68,7 @@ class GuestMigrationTest {
         assertTrue(restored.getAttribute<String>("marker") == marker)
     }
 
-    private val latest = 3
+    private val latest = 6
 
     private fun verifyVersions(through: Int = latest) {
         val versions = jdbc.queryForList(
