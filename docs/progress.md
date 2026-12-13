@@ -85,3 +85,18 @@
 - `node frontend/tests/visibility.mjs`에서 Chrome의 실제 hidden 탭은 API와 게스트 생성 없이 첫 표시를 기다렸다. 표시 후 한 건이 생성됐다. Chrome·Firefox·WebKit 뒤로 가기의 실제 BFCache 적중은 확인하지 못했다. OS 신뢰·보안 헤더 변경과 외부 공개는 하지 않았다.
 
 이 단계의 측정은 완료했다. 다음 확인은 새 공개 복제본에서 전체 회귀와 기본 구성 실행 및 최종 CI다.
+
+## 2026-12-14 · 공개 저장소 재현과 최종 검증
+
+검증한 실행 소스는 [e1fa5ad](https://github.com/ugmin1030/Werewolf/commit/e1fa5ad54081e217c9a578fb0713f97d906cf15a)다. [Ubuntu 24.04 Actions](https://github.com/ugmin1030/Werewolf/actions/runs/49130089277)는 성공했다. 이 기록을 포함하는 후속 문서 커밋의 CI는 [Verify 실행 목록](https://github.com/ugmin1030/Werewolf/actions/workflows/verify.yml)에서 해당 커밋의 결과로 확인할 수 있다.
+
+- Windows 11 Home에서 `git clone --single-branch --branch main https://github.com/ugmin1030/Werewolf.git`으로 별도 임시 폴더에 복제했다. 공개 main과 HEAD 일치, 작업 트리 청결, design과 .local 부재를 먼저 확인했다. 의존성 캐시와 기존 Docker 기본 이미지는 사용할 수 있는 환경이었다. 추적 96개 파일에서 비공개 디렉터리 포함과 문서의 끊긴 로컬 파일 참조는 모두 0건이다. 실행 자산 6개를 대조했다. 텍스트 고지는 줄바꿈을 정규화하고 PNG·WOFF2는 바이트 그대로 확인했다.
+- PowerShell 7, Microsoft JDK 21.0.10, Node 24.15.0, npm 11.12.1, Docker 27.5.1에서 [회귀 명령](testing.md)의 JVM 설정과 `./scripts/verify.ps1`을 사용했다. npm ci로 90개 패키지 설치, Vitest 3건 통과, tsc와 Vite 프로덕션 빌드 성공. Gradle Wrapper 9.7.0의 `--no-daemon --no-build-cache --max-workers=2 build --rerun-tasks`는 3분 36초에 성공했다. 실행 JAR의 정적 자산과 테스트 클래스 제외 검사도 통과했다.
+- JUnit XML 8개에 기존 기동·재기동·HTTP 세션 공유 각 1건, 게스트 단위 4건·통합 18건·마이그레이션 2건, 정책 3건, CommunityTest 8건이 있다. 전체 백엔드 38건 통과, 실패·오류·건너뜀 각각 0건이다. Springdoc 기본 문서 활성화 경고가 있었다. 내부에서만 문서를 조회할 수 있고 외부 게이트웨이에서 접근을 차단한다.
+- 동일한 새 복제본에서 `./scripts/up.ps1 -Project $project -Detached`와 `node scripts/loopback.mjs $project 8443`을 실행했다. 이전 산출물 복사나 SkipBuild 없이 npm ci·프로덕션 빌드·bootJar를 다시 수행했다. 새 비밀값과 빈 볼륨으로 DB·app-a·Caddy가 기동했다. 내부망 true, 세 컨테이너의 호스트 포트 게시 없음, 리스너 127.0.0.1 한 개를 확인했다.
+- 실행 컨테이너의 JAR과 검사한 JAR의 해시가 일치했다. 프로젝트 CA로 검증한 HTTPS 클라이언트에서 초기 게스트 점수 0, app-a 응답, 동일 출처의 OFL 원문 일치를 확인했다. `node frontend/tests/smoke.mjs chrome`으로 Chrome 158의 쿠키·폰트·클릭·가입·승계·순위·일기·별도 초대 가입과 기존 로그인을 재검증했다. 명령과 브라우저 검사는 종료 코드 0이었다.
+- 실험용 중계와 두 Compose 프로젝트, 별도의 복원 프로젝트, 해당 볼륨과 임시 인증 자료·프로필·덤프를 정리했다. 최초 실험의 JAR 정리 시 앞선 UI 버전의 해시와 달라 삭제를 보류했고 마지막 화면 수정 후의 독립 빌드 출력과 일치를 확인한 뒤에만 제거했다. 8443 리스너는 0개이고 원본 자료는 보존했다.
+
+### 현재 상태와 다음 검증
+
+구현 중이거나 착수하지 않은 승인 기능은 없다. 실제 검증 범위와 제한은 [측정 기록](measurements.md)을 따른다. 실제 BFCache 적중은 확인하지 못했고 RAM 여유에 따른 선택 사항인 3개 앱 비교는 수행하지 않았다. 추가 검증 시 보안 헤더를 유지한 채 다른 브라우저 버전에서 [뒤로 가기 절차](measurements.md#뒤로-가기-추가-대조)를 반복하거나 메모리 여유가 있는 격리 환경에서 부하 실험을 교차 순서로 수행한다. 공유 DB와 게이트웨이는 여전히 단일 장애점이며 덤프 이후 변경은 복원할 수 없다. 실제 서비스의 외부 공개와 Azure 배포는 범위에서 제외한다.

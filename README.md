@@ -57,6 +57,10 @@ G-1·G-2 기준선 → 게스트 경로 → HTTPS 접속 → 사회생활 → �
 
 ## 개발 기록
 
+### 2026-12-14 · 공개 main에서 전체 재현
+
+[e1fa5ad](https://github.com/ugmin1030/Werewolf/commit/e1fa5ad54081e217c9a578fb0713f97d906cf15a)를 GitHub에서 새로 복제해 `./scripts/verify.ps1`을 실행했다. 백엔드 38건과 Vitest 3건이 모두 통과했다. 첫 실행에 필요한 비밀값은 `./scripts/up.ps1 -Project $project -Detached`가 생성했다. 별도 중계로 127.0.0.1에서 CA 검증과 OFL 본문 대조, Chrome의 가입·초대·로그인 재검증을 통과했다. [검증 기록](docs/progress.md#2026-12-14--공개-저장소-재현과-최종-검증)과 [CI 실행](https://github.com/ugmin1030/Werewolf/actions/runs/49130089277)을 참고한다.
+
 ### 2026-12-13~14 · 게스트·회원 서비스와 로컬 운용
 
 - 기존 작업을 보존하고 공개 가능 파일만 선별해 Git 기준선을 세웠다. 검증했던 커밋과 진행 순서는 [진행 기록](docs/progress.md)에 남겼다. Azure 사용 계획은 종료했고 초대 없이 가입할 수 있다.
