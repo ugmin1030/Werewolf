@@ -1,43 +1,149 @@
+@font-face {
+  font-family: "Kkokkoma";
+  src: url("/art/kkokkoma.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
 :root {
-  color-scheme: dark;
-  color: #f4ead7;
-  background: #191c20;
-  font-family: system-ui, sans-serif;
+  font-family: "Kkokkoma", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+  color: #181713;
+  background-color: #fdfdfc;
+  --line: clamp(31px, 4.6svh, 52px);
+  font-size: clamp(23px, 3.8vmin, 36px);
+  line-height: 1.1;
+  font-synthesis: none;
   word-break: keep-all;
 }
 
+* { box-sizing: border-box; }
 body {
   margin: 0;
+  background-image: linear-gradient(transparent calc(100% - 1px), #d6d8db 1px);
+  background-size: 100% var(--line);
 }
-
 main {
-  box-sizing: border-box;
+  position: relative;
   display: grid;
-  align-content: center;
-  justify-items: start;
+  place-items: center;
   min-height: 100svh;
-  max-width: 54rem;
-  margin-inline: auto;
-  padding: 3rem clamp(1.5rem, 6vw, 5rem);
 }
-
-h1 {
+button, input, a {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-decoration: none;
+}
+button, a { cursor: pointer; touch-action: manipulation; }
+button[disabled] { cursor: default; }
+button:focus-visible, input:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+  outline: 2px dashed #35517c;
+  outline-offset: 4px;
+}
+img { display: block; max-width: 100%; user-select: none; }
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.home output {
+  position: absolute;
+  top: 4.5svh;
+  font-size: clamp(32px, min(7vw, 7svh), 68px);
+  white-space: nowrap;
+}
+.identity, nav { position: absolute; top: 15svh; z-index: 1; }
+.identity {
+  right: 2.6vw;
+  max-width: 25vw;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+  text-align: right;
+  font-size: clamp(22px, 3.9vmin, 39px);
+}
+nav { left: 2vw; display: grid; gap: 2svh; }
+nav button { position: relative; width: clamp(60px, 14vmin, 150px); }
+nav span {
+  position: absolute;
+  top: 37%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+  font-size: clamp(19px, 3.6vmin, 36px);
+}
+nav button:last-child span { top: 50%; left: 55%; }
+.figure {
+  position: relative;
+  width: min(59vw, 46svh);
+}
+.wolf { display: block; width: 100%; -webkit-tap-highlight-color: transparent; user-select: none; }
+.wolf:active { transform: translateY(2px); }
+.notice {
+  position: absolute;
+  top: calc(100% + 1.4svh);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 90vw;
+  text-align: center;
+  font-size: 0.9rem;
+}
+.offline { position: absolute; bottom: 1svh; left: 5%; width: 90%; text-align: center; color: #972a27; }
+.account { padding: var(--line) 0; }
+form { width: min(78vw, 14rem); }
+form h1 { margin: 0 0 calc(1.25 * var(--line)); font-size: 1.8rem; text-align: center; font-weight: 400; }
+form label, form input { display: block; width: 100%; }
+form input { height: max(44px, var(--line)); padding-inline: 4px; }
+input::placeholder { color: #3d3936; opacity: 1; }
+input[type=password]:not(:placeholder-shown) { font-family: system-ui, sans-serif; font-size: 0.7rem; }
+.error { color: #ad211c; text-align: center; min-height: 3.2em; padding-top: .35em; font-size: max(18px, .76rem); overflow-wrap: anywhere; }
+form a, .confirm { display: block; min-height: 44px; line-height: max(44px, var(--line)); }
+.confirm { margin: auto; padding-inline: .6em; }
+.close { position: absolute; right: 4vw; top: 3svh; min-height: 44px; min-width: 44px; font-size: 1.65rem; z-index: 1; }
+.sign { position: relative; width: min(85vw, 70svh); }
+.ranking {
+  position: absolute;
+  top: 14%;
+  height: 43%;
+  width: 77%;
+  left: 12%;
+  overflow: auto;
+}
+table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: clamp(19px, min(4.8vw, 4svh), 38px); }
+td, th { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; height: 1.45em; padding: 0 2px; font-weight: 400; }
+th:first-child { width: 18%; }
+td:nth-child(2) { white-space: normal; overflow-wrap: anywhere; line-height: 1.2; padding-block: .15em; }
+th:last-child { width: 29%; }
+.diary { --ring: min(9vw, 7svh); }
+.rings { position: absolute; top: 0; left: -1vw; display: grid; width: var(--ring); height: 100svh; grid-template-rows: repeat(10, 1fr); align-items: center; }
+.diary ol {
+  position: absolute;
+  top: 12svh;
+  left: calc(var(--ring) + 4vw);
+  right: 5vw;
+  max-height: 83svh;
+  overflow: auto;
+  list-style: none;
   margin: 0;
-  font-family: "Nanum Myeongjo", Batang, serif;
-  font-size: clamp(2.25rem, 6vw, 4.5rem);
-  line-height: 1.25;
+  padding: 0;
 }
-
-main::before {
-  content: "";
-  width: 3rem;
-  margin-bottom: 1.5rem;
-  border-top: 2px solid #be795a;
+.diary li { white-space: nowrap; width: max-content; padding-right: 1rem; line-height: 1.6; min-height: 6.5svh; font-size: clamp(19px, min(4.4vw, 4svh), 37px); }
+@media (max-aspect-ratio: 3/4) {
+  .figure { margin-top: 7svh; }
+  .identity { max-width: 36vw; }
+  .diary ol { right: 3vw; }
+  .sign { width: 96vw; }
 }
-
-p {
-  margin: 1rem 0 0;
-  color: #c7c4bc;
-  font-size: 1.125rem;
-  line-height: 1.7;
+@media (max-height: 480px) {
+  nav { gap: 1svh; }
+  nav button { width: min(16svh, 13vw); }
+  nav span { font-size: 3.9svh; }
+  .notice { font-size: 5svh; }
+  .sign { width: min(79vw, 79svh); }
 }

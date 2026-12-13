@@ -15,7 +15,10 @@ try {
 Push-Location (Join-Path $root 'backend')
 try {
     $wrapper = if ($IsWindows) { '.\gradlew.bat' } else { './gradlew' }
-    & $wrapper "-PwerewolfBuildDir=$build" '-Pkotlin.compiler.execution.strategy=in-process' --no-daemon --no-build-cache --max-workers=2 build --rerun-tasks
+    & $wrapper "-PwerewolfBuildDir=$build" "-PfrontendDist=$root/frontend/dist" '-Pkotlin.compiler.execution.strategy=in-process' --no-daemon --no-build-cache --max-workers=2 build --rerun-tasks
+    $jar = @(Get-ChildItem -Path "$build/libs/*.jar" | Where-Object { $_.Name -notlike '*-plain.jar' })
+    if ($jar.Count -ne 1) { throw 'Expected one executable JAR' }
+    & "$PSScriptRoot/check-artifacts.ps1" -Jar $jar[0].FullName
 } finally {
     Pop-Location
     Write-Host "Test results in $build/test-results/test"
