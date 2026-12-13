@@ -1,12 +1,12 @@
 # 늑대인간 감염시키기
 
-서경대학교 클라우드 컴퓨팅 텀 프로젝트다. 게스트로 시작해 사회생활로 인간성을 쌓고 회원가입 시 기록을 승계하는 서비스를 목표로 한다. 초대는 선택 사항이다. 가입 시 유효한 초대자가 있으면 해당 회원을 부모로, 그 외 정상적으로 판정된 가입은 부모 없는 시조로 기록한다. 여러 시조를 허용한다. [프로젝트 지침](AGENTS.md) · [승인 정책과 서비스 설계](docs/service-design.md)
+게스트로 사회생활을 하고, 쌓은 인간성과 일기를 회원으로 이어 받는 로컬 전용 웹 애플리케이션이다. 초대 없이 가입할 수 있으며 유효한 링크를 통해 가입하면 초대한 회원을 최초 감염원으로 기록한다.
+
+[서비스 설계](docs/service-design.md) · [진행 상황과 재개 방법](docs/progress.md) · [자산과 이용 조건](docs/assets.md)
 
 ## 현재 구현 상태
 
-- Kotlin·Spring Boot 앱은 PostgreSQL에 연결해 Flyway 마이그레이션을 적용한다. Spring Session JDBC 세션 저장·재조회, 새 JVM 복구, 두 JVM의 HTTP 쿠키 공유와 Actuator 헬스를 로컬에서 검증한다.
-- 2-1A에서 서버 내부의 DIRECT 게스트 생명주기를 구현했다. `BrowserIdentifier`가 만든 브라우저 식별자와 게스트 계정 UUID는 독립적이다. `DirectGuestService`의 `confirm`은 실제 접속을 확정하고, `current`는 이용 기간을 연장하지 않고 조회한다. `expireIfDue`는 지정한 계정의 만료를 잠금 후 재확인한다.
-- React는 독립적인 최소 진입 화면이다. 게스트 쿠키용 HTTP API와 탭 동기화, 실제 초대 조회, 사회생활·일기·회원 인증·승계·감염·랭킹 및 운영 배포는 후속 단계에 속한다. 아래 개발 기록은 각 검증일의 범위를 담는다.
+2-1A에서 Spring Session JDBC의 공유와 복구, PostgreSQL 기반 DIRECT 게스트의 내부 생명주기를 확인했다. React는 최소 진입 화면이다. 이후 상태는 진행 기록에서 관리한다.
 
 ## 로컬 개발
 
@@ -73,79 +73,11 @@ docker version
 
 이 테스트는 Testcontainers의 일회용 PostgreSQL 17을 사용한다. 경합 검증에는 한 DB에 선행·대기·관찰 연결이 동시에 필요하다. `reports/tests/test/index.html`과 `test-results/test/`는 각 실행의 출력 경로 아래에 생성된다. 다음 실행은 이전 실행의 같은 경로에 보고서를 다시 작성한다.
 
-### 앱 단독 실행
-
-최초 실행에는 마이그레이션을 적용할 수 있는 빈 로컬 PostgreSQL 데이터베이스와 접속 계정이 필요하다. 아래 PowerShell 7 예제의 URL과 사용자 이름은 개발 환경에 맞게 바꾼다. Spring Boot는 `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`로 접속 정보를 받는다.
-
-```powershell
-$env:SPRING_DATASOURCE_URL = 'jdbc:postgresql://127.0.0.1:15432/werewolf'
-$env:SPRING_DATASOURCE_USERNAME = 'werewolf'
-$env:SPRING_DATASOURCE_PASSWORD = Read-Host '개발 DB 비밀번호' -MaskInput
-$env:SERVER_ADDRESS = '127.0.0.1'
-.\backend\gradlew.bat -p backend bootRun
-```
-
-같은 PC의 별도 터미널에서 헬스 응답을 확인한다.
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:8080/actuator/health
-```
-
-DB 연결이 정상이면 `UP`을 반환한다. Actuator의 HTTP 노출은 헬스 엔드포인트로 제한되며, DB 연결 세부 정보는 응답에 포함되지 않는다.
-
-#### 일회용 DB와 실행 JAR로 브라우저에서 확인
-
-별도의 Spring·Flyway 접속 설정이 없는 검증용 PowerShell 7 창에서 위의 `-PwerewolfBuildDir` 예제로 빌드한 뒤 실행한다. 기본 출력 경로로 빌드했다면 첫 줄의 `$werewolfOutput` 대신 `'backend/build'`를 사용한다. DB는 루프백의 임의 포트를 받고, 비밀번호는 현재 실행에서 생성한다.
-
-```powershell
-$jar = Get-ChildItem (Join-Path $werewolfOutput 'libs') -Filter '*.jar' | Where-Object Name -NotLike '*-plain.jar' | Select-Object -First 1
-$db = $null
-try {
-    $env:POSTGRES_PASSWORD = [guid]::NewGuid().ToString('N')
-    $db = docker run --rm -d -p 127.0.0.1::5432 -e POSTGRES_DB=werewolf -e POSTGRES_USER=werewolf -e POSTGRES_PASSWORD postgres:17-alpine
-    if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL 컨테이너 시작 실패' }
-    for ($i = 0; $i -lt 60; $i++) {
-        docker exec $db pg_isready -h 127.0.0.1 -U werewolf -d werewolf *> $null
-        if ($LASTEXITCODE -eq 0) { break }
-        Start-Sleep -Seconds 1
-    }
-    if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL 준비 시간 초과' }
-    $dbEndpoint = docker port $db 5432/tcp
-    $env:SPRING_DATASOURCE_URL = "jdbc:postgresql://$dbEndpoint/werewolf"
-    $env:SPRING_DATASOURCE_USERNAME = 'werewolf'
-    $env:SPRING_DATASOURCE_PASSWORD = $env:POSTGRES_PASSWORD
-    $env:SERVER_ADDRESS = '127.0.0.1'
-    $env:SERVER_PORT = '0'
-    & "$env:JAVA_HOME\bin\java.exe" -jar $jar.FullName
-} finally {
-    if ($db) { docker stop $db | Out-Null }
-    Remove-Item Env:POSTGRES_PASSWORD, Env:SPRING_DATASOURCE_PASSWORD -ErrorAction SilentlyContinue
-}
-```
-
-앱 로그의 `Tomcat started on port`에 표시된 포트로 `http://127.0.0.1:<포트>/actuator/health`를 연다. 브라우저 개발자 도구의 Network에서 문서 응답이 HTTP 200이고 JSON의 `status`가 `UP`인지 확인한다. 현재 응답에는 `groups`에 헬스 그룹 이름도 표시된다. DB 주소·계정·구성 요소별 상태는 공개되지 않는다. `Ctrl+C`로 JAR을 종료하면 위 블록이 일회용 컨테이너를 정리한다.
-
 ## 단계별 개발 계획
 
-| 단계 | 구현 및 확인 기준 |
-| --- | --- |
-| 1. 백엔드 기반 | JDK 21에서 Kotlin·Spring Boot를 빌드하고 빈 PostgreSQL에 Flyway 마이그레이션을 적용한다. HTTP 헬스 응답과 JDBC 세션 저장·조회를 확인한다. |
-| 2-1. 게스트 생명주기 | 2-1A에서 PostgreSQL 기반 DIRECT 내부 서비스를 구현한다. 2-1B에서 쿠키·접속 확정·브라우저 탭 동기화로 연결한다. |
-| 2-2. 사회생활과 일기 저장 | 클릭마다 서버가 결과와 보상, 점수 버전, 일기 기록을 함께 확정하고 동일 클릭의 재시도를 구분한다. |
-| 2-3. 가입·인증·승계·최초 감염 | 최신 유효 게스트에서 회원으로 데이터를 한 번 승계하고 최초 감염·개인 링크·가입 결과를 원자적으로 저장한다. 자동 로그인과 실패 복구를 검증한다. |
-| 2-4. 초대와 감염 집계 | 무기한 재사용 개인 링크, 초대자 판정, 직접 감염 수와 본인 제외 누적 후손 수 집계·랭킹을 구현한다. |
-| 2-5. 게시판·일기장 조회 | 전체 회원의 인간성 순위 및 본인의 최근 일기 최대 100건을 제공한다. |
-| 2-6. React 연결과 브라우저 검증 | 동일 출처에서 승인된 화면과 API를 연결하고 Playwright로 회귀를 검증한다. |
-| 2-7. 정리와 장애 검증 | 비활성 게스트 정리, 중복 처리 정보 보존, 경합·응답 유실·복구를 검증한다. |
-| 3. 로컬 컨테이너 | Docker 이미지와 Compose 실행 환경을 만들고 문서화한 명령으로 앱과 DB의 초기 실행을 재현한다. |
-| 4. Azure 배포 | 구독·예산·리전·네트워크를 협의한다. 승인된 Azure 구성을 사용해 동일 출처 HTTPS에서 교수님이 직접 가입하고 체험할 수 있는 경로를 검증한다. |
-| 5. 확장 및 복구 | 자동 확장과 인스턴스 교체, 여러 Replica의 세션·감염 데이터 일관성을 검증한다. Probe 구성과 DB 포함 여부는 검토 중이다. |
-| 6. CI/CD | GitHub Actions에서 빌드·테스트를 자동화하고 승인된 환경에 대한 배포 흐름을 확인한다. |
-| 7. 관측 | Azure Monitor와 Log Analytics에서 요청·오류·리소스 사용량·Replica 변화를 확인한다. |
-| 8. 부하 검증 | 통제된 환경에서 k6로 트래픽을 발생시키고 응답 시간, 오류율, Replica 변화와 DB 연결 한계를 기록한다. |
-| 9. 인프라 코드화 | Bicep에 Azure 구성을 기록하고 실제 설정과 비교하며 재구축 가능성을 검증한다. |
+G-1·G-2 Git 기준선과 CI → 2-1B 초대 판정과 경로 변경 → 2-1C 게스트 HTTP·쿠키·다중 탭 → 2-2 사회생활·일기 → 2-3 가입·인증·승계 → 2-4 초대와 감염 랭킹 → 2-5 게시판·일기장 → 2-6 React 연결 → 2-7 정리 작업 → Compose·Caddy 및 관측·장애·부하·복원 검증 순이다.
 
-GitHub Actions CI와 Bicep은 일부 선행할 수 있다. Azure 인증은 OIDC를 사용한다. 배포 후에는 결과 보고서에 사용할 실제 리소스 화면과 접속·기능 검증 결과, 확장 측정값을 기록한다.
+아래 과거 개발 기록의 Azure 계획과 초기 단계 번호는 당시의 판단이다. 현재 운영 대상은 로컬 환경으로 한정한다.
 
 ## 개발 기록
 
