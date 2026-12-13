@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { authenticate, go, interact, listen, mergeScore, openDocument, page, play, Problem, readPage, sync } from "./client";
+import { authenticate, go, interact, listen, mergeScore, openDocument, page, play, Problem, readPage, sync, prepareGuest } from "./client";
 import type { Place, Session } from "./client";
 
 const errors: Record<string, string> = {
@@ -12,18 +12,26 @@ const errors: Record<string, string> = {
   RETRY: "일시적으로 요청을 처리할 수 없습니다. 잠시 후 다시 시도해 주세요.",
 };
 
-function AccountForm({ register, done }: { register: boolean; done: (session: Session) => void }) {
+function expired(e: unknown) {
+  return e instanceof Problem && ["EXPIRED", "LOGIN_REQUIRED"].includes(e.message);
+}
+
+function AccountForm({ register, ready, offline, done, recover }: {
+  register: boolean; ready: boolean; offline: boolean;
+  done: (session: Session) => void; recover: (error: unknown) => void;
+}) {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending) return;
+    if (pending || !ready) return;
     const form = new FormData(event.currentTarget);
     setPending(true);
     setError("");
     try {
       done(await authenticate(register, String(form.get("nickname")), String(form.get("password"))));
     } catch (e) {
+      if (expired(e)) recover(e);
       setError((e instanceof Problem && errors[e.message]) || errors.RETRY);
     } finally { setPending(false); }
   }
@@ -39,18 +47,19 @@ function AccountForm({ register, done }: { register: boolean; done: (session: Se
           <input name="password" type="password" placeholder="비밀번호"
             autoComplete={register ? "new-password" : "current-password"} aria-describedby="error" />
         </label>
-        <div className="error" id="error" role="alert">{error}</div>
-        <button className="confirm" type="submit" disabled={pending}>확인</button>
+        <div className="error" id="error" role="alert">{error || (!ready && offline ? errors.RETRY : "")}</div>
+        <button className="confirm" type="submit" disabled={pending || !ready}>확인</button>
         {!register && <a href="#register">회원가입</a>}
       </form>
     </main>
   );
 }
 
-function Home({ session, update, recover }: {
+function Home({ session, update, recover, done }: {
   session?: Session;
   update: (r: Awaited<ReturnType<typeof play>>) => void;
-  recover: () => void;
+  recover: (error: unknown) => void;
+  done: (s: Session) => void;
 }) {
   const [notice, setNotice] = useState("");
   const clear = useRef(0);
@@ -69,7 +78,7 @@ function Home({ session, update, recover }: {
   }
   function show(target: "board" | "diary") {
     if (!session?.nickname) return go("login");
-    void interact().then(() => go(target)).catch(() => { go("login"); recover(); });
+    void interact().then(() => go(target)).catch(recover);
   }
   return (
     <main className="home">
@@ -87,8 +96,12 @@ function Home({ session, update, recover }: {
         {session?.nickname || "로그인"}
       </button>
       <div className="figure">
-        <button className="wolf" aria-label="늑대인간 사회생활" disabled={!session?.actor} onClick={() => {
+        <button className="wolf" aria-label="늑대인간 사회생활" disabled={!session} onClick={() => {
           if (session?.actor) void play(session.actor).then(update).catch(recover);
+          else if (session) void prepareGuest().then(fresh => {
+            done(fresh);
+            if (fresh.actor && !fresh.nickname) return play(fresh.actor).then(update);
+          }).catch(recover);
         }}>
           <img src="/art/wolf.png" alt="" draggable="false" />
         </button>
@@ -98,14 +111,14 @@ function Home({ session, update, recover }: {
   );
 }
 
-function Notebook({ target, recover }: { target: "board" | "diary"; recover: () => void }) {
+function Notebook({ target, recover }: { target: "board" | "diary"; recover: (error: unknown) => void }) {
   const [data, setData] = useState<string[] | Place[]>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let valid = true;
     void readPage(target).then(rows => { if (valid) setData(rows); }).catch((e) => {
       if (!valid) return;
-      if (e instanceof Problem && ["LOGIN_REQUIRED", "EXPIRED", "DENIED"].includes(e.message)) recover();
+      if (expired(e)) recover(e);
       else setFailed(true);
     });
     return () => { valid = false; };
@@ -138,60 +151,104 @@ function Notebook({ target, recover }: { target: "board" | "diary"; recover: () 
 export function App() {
   const [session, setSession] = useState<Session>();
   const [current, setPage] = useState(page);
-  const [offline, setOffline] = useState(false);
+  const [failures, setFailures] = useState(0);
+  const initialized = useRef(false);
+  const generation = useRef(0);
+  const wasMember = useRef(false);
+  const needsGuest = useRef(false);
+
+  // 이미 받은 만료 판정은 뒤따르는 상태 조회나 신규 게스트 준비가 실패해도 번복하지 않는다.
+  const invalidate = useCallback(() => {
+    generation.current++;
+    wasMember.current = false;
+    setSession(undefined);
+    const target = page();
+    needsGuest.current = target === "home";
+    if (target === "board" || target === "diary") go("login", true);
+  }, []);
+
   const receive = useCallback((fresh: Session) => {
-    setOffline(false);
-    setSession(fresh);
+    generation.current++;
+    setFailures(0);
+    setSession(old => old?.actor === fresh.actor && old && old.revision > fresh.revision ? old : fresh);
+    wasMember.current = !!fresh.nickname;
+    needsGuest.current = false;
     const target = page();
     if (!fresh.nickname && (target === "board" || target === "diary")) go("login", true);
     if (fresh.nickname && (target === "login" || target === "register")) go("home", true);
   }, []);
-  const recover = useCallback(() => {
-    void sync().then(receive).catch(() => setOffline(true));
-  }, [receive]);
+
+  const refresh = useCallback(() => {
+    const ticket = ++generation.current;
+    async function load() {
+      const fresh = await (initialized.current ? sync() : openDocument());
+      if (ticket !== generation.current) return;
+      initialized.current = true;
+      if (wasMember.current && !fresh.nickname) invalidate();
+      if (needsGuest.current && !fresh.actor && page() === "home") {
+        const next = generation.current;
+        const guest = await prepareGuest();
+        if (next === generation.current) receive(guest);
+      } else {
+        receive(fresh);
+      }
+    }
+    void load().catch(e => {
+      if (ticket !== generation.current && !needsGuest.current) return;
+      if (expired(e)) invalidate();
+      setFailures(n => n + 1);
+    });
+  }, [invalidate, receive]);
+
+  const recover = useCallback((error: unknown) => {
+    if (expired(error)) invalidate();
+    refresh();
+  }, [invalidate, refresh]);
 
   useEffect(() => {
-    let active = true;
-    let initialized = false;
-    function start() {
-      void (initialized ? sync() : openDocument()).then(fresh => {
-        if (active) { initialized = true; receive(fresh); }
-      }).catch(() => { if (active) setOffline(true); });
-    }
+    if (!failures) return;
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState === "visible") refresh();
+    }, Math.min(30000, 1500 * 2 ** (failures - 1)));
+    return () => window.clearTimeout(timer);
+  }, [failures, refresh]);
+
+  useEffect(() => {
     function navigate() { setPage(page()); }
-    function back() { navigate(); if (initialized) start(); }
-    function visible() { if (document.visibilityState === "visible" && initialized) start(); }
-    function restored(e: PageTransitionEvent) { if (e.persisted) { navigate(); start(); } }
-    start();
-    const unlisten = listen(() => { if (initialized) start(); });
+    function back() { navigate(); refresh(); }
+    function visible() { if (document.visibilityState === "visible") refresh(); }
+    function restored(e: PageTransitionEvent) { if (e.persisted) back(); }
+    refresh();
+    const unlisten = listen(visible);
     const timer = window.setInterval(visible, 60000);
-    window.addEventListener("online", start);
+    window.addEventListener("online", refresh);
     window.addEventListener("pageshow", restored);
     window.addEventListener("popstate", back);
     window.addEventListener("hashchange", navigate);
     window.addEventListener("werewolf:navigate", navigate);
     document.addEventListener("visibilitychange", visible);
     return () => {
-      active = false;
+      generation.current++;
       unlisten();
       window.clearInterval(timer);
-      window.removeEventListener("online", start);
+      window.removeEventListener("online", refresh);
       window.removeEventListener("pageshow", restored);
       window.removeEventListener("popstate", back);
       window.removeEventListener("hashchange", navigate);
       window.removeEventListener("werewolf:navigate", navigate);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [receive]);
+  }, [refresh]);
 
   const restricted = current === "diary" || current === "board";
   if (restricted && session?.nickname) return <Notebook key={current + session.actor} target={current} recover={recover} />;
   if (restricted || current === "login" || current === "register") {
-    return <AccountForm key={current} register={current === "register"} done={receive} />;
+    return <AccountForm key={current} register={current === "register"} ready={!!session}
+      offline={failures > 0} done={receive} recover={recover} />;
   }
   return <>
-    <Home session={session} recover={recover}
+    <Home key={session?.actor} session={session} recover={recover} done={receive}
       update={r => { if (r) setSession(s => mergeScore(s, r)); }} />
-    {offline && <p className="offline" role="alert">{errors.RETRY}</p>}
+    {failures > 0 && <p className="offline" role="alert">{errors.RETRY}</p>}
   </>;
 }

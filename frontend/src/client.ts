@@ -67,66 +67,111 @@ function withLock<T>(operation: () => Promise<T>): Promise<T> {
   return navigator.locks.request(lock, { mode: "exclusive" }, operation);
 }
 
-async function state() {
-  try { return await request<Session>("state"); }
-  catch (e) {
-    if (e instanceof Problem && e.message === "EXPIRED") return request<Session>("state");
-    throw e;
-  }
+const state = () => request<Session>("state");
+const visitKey = "werewolf.visit";
+type Intent = { requestId: string; order?: number; invitation: string | null; refresh: boolean };
+
+function pendingVisit(): Intent | null {
+  const value = localStorage.getItem(visitKey);
+  return value ? JSON.parse(value) : null;
 }
 
-async function enter(mode: "new" | "refresh" | "read") {
+function beginVisit(refresh: boolean): Intent {
+  const entry = { requestId: crypto.randomUUID(), invitation: invitation(), refresh };
+  localStorage.setItem(visitKey, JSON.stringify(entry));
+  return entry;
+}
+
+// Web Lock 안에서 최초 전송 전에 순서를 저장한다. 서버가 이미 커밋했어도 재시도 본문은 같다.
+// 새 탭이 다른 방문을 기록하거나 완료하면 이전 문서는 더 이상 순서를 받을 수 없다.
+async function confirmVisit(entry: Intent) {
   let current = await state();
-  if (mode === "read" && current.actor) return current;
-  if (!current.nickname && !current.next) current = await request<Session>("browser", {});
-  if (mode === "read" && current.actor) return current;
-  const body = { requestId: crypto.randomUUID(), order: current.next, invitation: invitation(), refresh: mode !== "new" };
-  const result = await request<Session>("visits", body);
+  if (entry.order !== undefined && ((entry.order === 0) !== !!current.nickname || entry.order > current.next)) {
+    // 자격 또는 쿠키 세대가 바뀐 뒤에는 과거 접속을 새 주체에게 적용하지 않는다.
+    localStorage.removeItem(visitKey);
+    return current;
+  }
+  if (!current.nickname && !current.next) {
+    current = await request<Session>("browser", {});
+  }
+  if (entry.order === undefined) {
+    entry.order = current.next;
+    localStorage.setItem(visitKey, JSON.stringify(entry));
+  }
+  const result = await request<Session>("visits", entry);
+  localStorage.removeItem(visitKey);
   events?.postMessage("changed");
   return result;
 }
 
-// 문서당 한 번만 실제 진입을 확정한다. StrictMode 재마운트와 BFCache 복귀는 새 진입이 아니다.
-let initial: Promise<Session> | undefined;
-export function openDocument() {
-  if (!initial) {
-    initial = (async () => {
-      if (window.top !== window.self) throw new Problem("FRAME");
-      if (document.visibilityState !== "visible") {
-        await new Promise<void>((resolve) => {
-          const visible = () => {
-            if (document.visibilityState === "visible") {
-              document.removeEventListener("visibilitychange", visible);
-              resolve();
-            }
-          };
-          document.addEventListener("visibilitychange", visible);
-          visible();
-        });
+async function visibleDocument() {
+  if (window.top !== window.self) throw new Problem("FRAME");
+  if (document.visibilityState === "visible") return;
+  await new Promise<void>((resolve) => {
+    const visible = () => {
+      if (document.visibilityState === "visible") {
+        document.removeEventListener("visibilitychange", visible);
+        resolve();
       }
-      const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
-      const kind = nav?.type === "back_forward" || (document as Document & { wasDiscarded?: boolean }).wasDiscarded
-        ? "read" : nav?.type === "reload" ? "refresh" : "new";
-      return withLock(() => enter(kind));
-    })().catch((e) => { initial = undefined; throw e; });
-  }
+    };
+    document.addEventListener("visibilitychange", visible);
+    visible();
+  });
+}
+
+// 초기 시도 자체와 진행 중인 Promise는 수명이 다르다. 실패 시 Promise만 버린다.
+let initial: Promise<Session> | undefined;
+let opening: string | undefined;
+export function openDocument() {
+  initial ??= visibleDocument().then(() => withLock(async () => {
+    const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+    if (nav?.type === "back_forward" || (document as Document & { wasDiscarded?: boolean }).wasDiscarded) {
+      return state();
+    }
+    if (!opening) {
+      const reload = nav?.type === "reload";
+      const entry = (reload && pendingVisit()) || beginVisit(reload);
+      opening = entry.requestId;
+    }
+    const pending = pendingVisit();
+    return pending?.requestId === opening ? confirmVisit(pending) : state();
+  })).catch((e) => { initial = undefined; throw e; });
   return initial;
 }
 
+// 폴링·탭 알림·뒤로 가기에는 접속 확정이나 기한 연장이 없다.
 export function sync() {
-  return withLock(() => enter("read"));
+  return withLock(state);
 }
 
-// 이전 탭의 미완료 쓰기가 있으면 같은 계정·클릭 ID로 확정 여부를 먼저 확인한다.
-async function finishClick(): Promise<Receipt | undefined> {
+async function prepare() {
+  const pending = pendingVisit();
+  const current = pending ? await confirmVisit(pending) : await state();
+  return current.actor ? current : confirmVisit(beginVisit(true));
+}
+
+// 회원 인증이 끝난 메인과 직접 사용자 동작에서만 호출한다.
+export function prepareGuest() {
+  return withLock(prepare);
+}
+
+type PendingClick = { actor: string; requestId: string };
+async function finishClick(actor: string | null): Promise<Receipt | undefined> {
   const value = localStorage.getItem(waiting);
   if (!value) return;
+  const prior: PendingClick = JSON.parse(value);
+  if (prior.actor !== actor) {
+    // 오래된 탭의 늦은 클릭이 현재 탭의 미확정 요청을 지울 수 없도록 DB 상태를 확인한다.
+    if ((await state()).actor !== actor) throw new Problem("STALE");
+    localStorage.removeItem(waiting);
+    return;
+  }
   try {
-    const receipt = await request<Receipt>("clicks", JSON.parse(value));
+    const receipt = await request<Receipt>("clicks", prior);
     localStorage.removeItem(waiting);
     return receipt;
   } catch (e) {
-    if (e instanceof Problem && ["STALE", "EXPIRED", "BROWSER"].includes(e.message)) {
+    if (e instanceof Problem && ["STALE","BROWSER","RATE"].includes(e.message)) {
       localStorage.removeItem(waiting);
     }
     throw e;
@@ -136,9 +181,11 @@ async function finishClick(): Promise<Receipt | undefined> {
 export function play(actor: string) {
   const requestId = crypto.randomUUID();
   return withLock(async () => {
-    await finishClick();
+    const pending = pendingVisit();
+    if (pending && (await confirmVisit(pending)).actor !== actor) throw new Problem("STALE");
+    await finishClick(actor);
     localStorage.setItem(waiting, JSON.stringify({ actor, requestId }));
-    const result = await finishClick();
+    const result = await finishClick(actor);
     events?.postMessage("changed");
     return result;
   });
@@ -146,24 +193,34 @@ export function play(actor: string) {
 
 export function authenticate(register: boolean, nickname: string, password: string) {
   return withLock(async () => {
-    try { await finishClick(); } catch { throw new Problem("RETRY"); }
-    // 긴 입력 중 쿠키나 게스트가 만료되면 현재 URL로 새 게스트를 준비한다.
-    // 커밋 결과가 불명확한 재시도는 서버에서 기존 결과를 먼저 확인한다.
-    if (!register || !sessionStorage.getItem(signup)) {
-      const current = await state();
-      if (current.nickname) return current;
-      if (!current.actor) await enter("refresh");
-    }
-    const id = sessionStorage.getItem(signup) ?? crypto.randomUUID();
+    const saved = register ? sessionStorage.getItem(signup) : null;
+    const pending = pendingVisit();
+    let current = pending ? await confirmVisit(pending) : await state();
+    if (current.nickname && !saved) return current;
+    // 이미 커밋됐을 수 있는 가입은 불필요한 G2 생성보다 기존 결과 확인이 우선이다.
+    if (!current.actor && !saved) current = await prepare();
+    try { await finishClick(current.actor); } catch { throw new Problem("RETRY"); }
+    const id = saved ?? crypto.randomUUID();
     if (register) sessionStorage.setItem(signup, id);
+    const matches = (s: Session) => s.nickname?.toLowerCase() === nickname.toLowerCase();
     try {
       await request(register ? "register" : "login", { nickname, password, requestId: id, invitation: invitation() });
     } catch (e) {
-      if (e instanceof Problem && e.message !== "RETRY") sessionStorage.removeItem(signup);
-      throw e;
+      // 429·유실·일시 장애는 가입 실패의 증거가 아니다. 명확한 신규 입력 거절만 폐기한다.
+      if (register && e instanceof Problem && ["NAME","LENGTH","CHARACTER","TAKEN","INPUT"].includes(e.message)) {
+        sessionStorage.removeItem(signup);
+      }
+      if (!(e instanceof Problem) || !["RETRY","STALE","RATE","DENIED"].includes(e.message)) throw e;
+      const after = await state();
+      if (!matches(after)) {
+        if (register && e.message === "STALE" && !after.actor) await prepare();
+        throw e;
+      }
+      current = after;
     }
+    if (!matches(current)) current = await state();
+    if (!matches(current)) throw new Problem("RETRY");
     sessionStorage.removeItem(signup);
-    const current = await state();
     events?.postMessage("changed");
     return current;
   });
