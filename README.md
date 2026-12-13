@@ -22,10 +22,11 @@ Windows에서는 PowerShell 7, JDK 21, Node.js 24와 npm, Docker Desktop의 Linu
 
 의존성 설치와 빌드 후 [로컬 공책 열기](https://127.0.0.1:8443/)로 접속한다. 로컬 CA라 브라우저에서 인증서 신뢰 경고가 나타날 수 있다. 시스템 전체에 CA를 설치하지 않는다. [인증서와 실행 확인](docs/operations.md#실행과-종료)에 루트 파일로 이 서버만 검증하는 명령이 있다. 두 앱을 함께 기동하려면 위 명령에 `-Pair`를 추가한다. 포트는 호스트의 127.0.0.1에만 연다. Docker 포트 게시와 방화벽 변경은 없다.
 
-터미널에서 Ctrl+C로 중계를 종료한 뒤 아래 명령으로 컨테이너를 정리한다. 기존 DB 데이터를 유지하려면 볼륨과 `.local/werewolf/runtime.env`를 함께 보존한다.
+터미널에서 Ctrl+C로 중계를 종료한 뒤 아래 명령으로 컨테이너를 정리한다. DB 볼륨과 전용 실행 폴더의 `runtime.env`를 함께 보존한다. Windows 기본 위치는 `%LOCALAPPDATA%\Werewolf\werewolf`다. `WEREWOLF_HOME`을 따로 지정하면 모든 터미널에서 같은 기준 폴더를 사용한다. [기존 환경과 백업 보관](docs/operations.md#실행과-종료)을 먼저 확인한다.
 
 ```powershell
-docker compose -p werewolf --env-file .local/werewolf/runtime.env --profile pair --profile monitor down
+$runtime = node scripts/runtime.mjs werewolf
+docker compose -p werewolf --env-file "$runtime/runtime.env" --profile pair --profile monitor down
 ```
 
 ### 빌드와 회귀
@@ -56,6 +57,15 @@ Set-Location ..
 G-1·G-2 기준선 → 게스트 경로 → HTTPS 접속 → 사회생활 → 가입·승계 → 초대·랭킹 → 게시판·일기장 → React → 정리 → 운용 실험 순서의 실제 결과는 [진행 기록](docs/progress.md)에 모았다. 아래 과거 개발 기록의 Azure 계획과 초기 정책은 당시의 판단이다. 현재 기준은 로컬 실행과 선택적 초대다.
 
 ## 개발 기록
+
+### 2026-12-14 · 장애 복구와 재시도 최종 보완
+
+`eb50f7c`에서 초대 판정 실패 직후 잘못된 승계, 가입과 인증 사이에 열린 게스트 잔존, 실제 이용 중인 브라우저의 조기 정리 가능성과 권한 만료 뒤 남는 일기를 재현했다. 미확정 클릭이 다음 계정의 첫 클릭을 막는 경우도 확인했다. 새 접속을 같은 ID와 순서로 마치고 더 최신 탭이 있으면 조회만 한다. 인증 복구는 새 게스트를 합산 없이 닫는다. 응답을 받은 순서와 실제 적용한 상태를 구분해 일시 장애 중에도 이미 확인된 만료를 반영한다.
+
+- V1~V6을 유지하고 V7로 브라우저 보존 시각, 신규 가입 초대 입력 대조, 소유권별 요청 제어를 추가했다. 기존 V6 데이터의 승급을 검증했다. 기존 볼륨이 있다면 승급 전에 데이터를 [백업](docs/operations.md#백업과-복원)하고 실행 환경과 볼륨을 함께 보존한다.
+- 최종 JDK 21 전체 빌드와 패키지 검사 성공. JUnit XML 8개에서 42건, Vitest 2파일에서 12건이 통과했다. 실패·오류·건너뜀 0건이다. Chrome·Edge·Firefox·Playwright WebKit에서 기존 흐름을 확인했다. Chrome과 Edge에는 401 뒤 503이 겹쳐도 보호 화면을 비우는 회귀를 추가했다. 실제 BFCache 적중과 Safari 실기기는 미확인이다.
+- [재현 절차](docs/testing.md)와 [추가 실측](docs/measurements.md#2026-12-14--장애-경계-보완-후-추가-검증)에 실제 명령, 각 단계의 실패와 재검사 및 범위를 정리했다. 일반 회귀에는 위의 `./scripts/verify.ps1`을 사용한다. 고의로 장애를 내는 실험은 새 일회용 프로젝트에서만 수행한다.
+- 통제된 논리 클릭은 앱 한 개·두 개 각각 34개 중 26개 확정, 명시적 미반영 8개, 중복·오귀속·미확정 0개였다. k6 기본 비교 3,646건과 추가 1,680건은 전부 성공했다. 250건 적체와 잠금 소유 JVM 중단 후 재처리를 확인했다. 별도 볼륨의 V7 백업 복원에서 회원 44명과 영수증 915건이 일치했고 과거 권한과 미가입 게스트 진행은 폐기됐다.
 
 ### 2026-12-14 · 공개 main에서 전체 재현
 
