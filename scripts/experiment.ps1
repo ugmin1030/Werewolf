@@ -12,13 +12,15 @@ $env:WOLF_TEST_PORT='8443'
 $env:UPSTREAMS='app-a:8080 app-b:8080'
 $env:READINESS_GROUP='readinessState'
 $env:WOLF_CLEANUP_CRON='0 0 * * * *'
-$flags=@('compose','-p',$Project,'--env-file',".local/$Project/runtime.env",'--profile','pair')
-$ca=".local/$Project/root.crt"
+$dir=node scripts/runtime.mjs $Project
+$flags=@('compose','-p',$Project,'--env-file',"$dir/runtime.env",'--profile','pair')
+$ca="$dir/root.crt"
 if (!(Test-Path -LiteralPath $ca)) { throw 'Start your disposable test pair first.' }
 $label=docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$Project-db-1"
 if ($label -ne $Project) { throw 'Unexpected target' }
 function Start-WerewolfPair {
     docker @flags up -d --no-build --wait --wait-timeout 240 app-a app-b gateway
+    & "$PSScriptRoot/wait-app.ps1" -Project $Project -Pair
     Start-Sleep -Seconds 6
 }
 switch ($Mode) {
@@ -26,6 +28,7 @@ switch ($Mode) {
         $env:UPSTREAMS='app-a:8080'
         docker @flags up -d --no-build --wait --wait-timeout 240 app-a gateway
         docker @flags stop app-b
+        & "$PSScriptRoot/wait-app.ps1" -Project $Project
         Start-Sleep -Seconds 6
     }
     'pair' { Start-WerewolfPair }

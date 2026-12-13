@@ -2,12 +2,12 @@ import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { request, Agent } from "node:https";
-import { fileURLToPath } from "node:url";
+import { runtimeDir } from "../../scripts/runtime.mjs";
 
 export const project = process.env.WOLF_TEST_PROJECT ?? "";
 if (!/^werewolf-test[a-z0-9]*$/.test(project)) throw Error("Use an isolated werewolf-test project");
 export const port = Number(process.env.WOLF_TEST_PORT ?? "8443");
-export const ca = readFileSync(fileURLToPath(new URL("../../.local/" + project + "/root.crt", import.meta.url)));
+export const ca = readFileSync(runtimeDir(project, "root.crt"));
 export const agent = new Agent({ ca, keepAlive: true, maxSockets: 6, maxFreeSockets: 6 });
 export function sql(statement) {
   return execFileSync("docker", ["exec", "-i", project + "-db-1", "psql","-XqAt","-U","postgres","-d","werewolf","-v","ON_ERROR_STOP=1"],

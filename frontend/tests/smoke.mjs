@@ -4,16 +4,15 @@ import { randomUUID, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { runtimeDir } from "../../scripts/runtime.mjs";
 
-const root = fileURLToPath(new URL("../../", import.meta.url));
 const project = process.env.WOLF_TEST_PROJECT;
 const engine = process.argv[2] || "chrome";
 const base = "https://127.0.0.1:" + (process.env.WOLF_TEST_PORT || 8443);
 if (!/^werewolf-test[a-z0-9]*$/.test(project || "") || !/^https:\/\/127\.0\.0\.1:\d+$/.test(base)) {
   throw Error("An isolated werewolf-test project on loopback is mandatory");
 }
-const output = path.join(root, ".local", project, "visual");
+const output = runtimeDir(project, "visual");
 fs.mkdirSync(output, { recursive: true });
 const database = (sql) => execFileSync("docker", ["exec", "-i", project + "-db-1", "psql", "-XqAt",
   "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "werewolf"], { input: sql, encoding: "utf8",

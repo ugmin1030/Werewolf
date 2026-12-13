@@ -1,5 +1,7 @@
 // This rehearsal exclusively creates and retires a new, randomly named project.
+import { writeFileSync, unlinkSync } from "node:fs";
 import { Client, sql, project, agent } from "./client.mjs";
+import { runtimeDir } from "../../scripts/runtime.mjs";
 import { backup, restoreEmpty, docker } from "../../scripts/backup.mjs";
 import { randomUUID, randomBytes } from "node:crypto";
 import { Agent } from "node:https";
@@ -11,7 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const target="werewolf-testrestore"+randomBytes(6).toString("hex");
 const localImage="werewolf-local:"+target;
 process.env.UPSTREAMS="app-a:8080";
-const compose = (...args)=>docker(["compose","-p",target,"--env-file",".local/"+project+"/runtime.env",...args]);
+const compose = (...args)=>docker(["compose","-p",target,"--env-file",runtimeDir(project,"runtime.env"),...args]);
 const fingerprint=`SELECT concat_ws('|',
  (SELECT max(version::int) FROM flyway_schema_history WHERE success),
  (SELECT count(*) FROM member_account),
@@ -42,7 +44,9 @@ try {
   const follower=new Client();
   await follower.visit(profile.invitation);
   await follower.call("/api/register",fresh());
-  await guest.visit();
+  const transient=await guest.visit();
+  await guest.call("/api/clicks",{requestId:randomUUID(),actor:transient.actor});
+  assert.ok(Number(sql("SELECT count(*) FROM activity_owner WHERE guest_id IS NOT NULL AND revision>0"))>0);
   stage="source checksum";
   const prior=sql(fingerprint);
   stage="dump";
@@ -55,10 +59,22 @@ try {
   tagged=true;
   owned=true;
   compose("up","-d","--wait","--wait-timeout","160","db");
+  stage="revocation failure";
+  // A real incomplete archive makes the final scrub statement fail after pg_restore succeeds.
+  const bad=runtimeDir(project,"backups/incomplete-"+randomUUID()+".dump");
+  writeFileSync(bad,docker(["exec",project+"-db-1","pg_dump","-U","postgres","-Fc","-T","auth_attempt","werewolf"],undefined,null),
+    {mode:0o600,flag:"wx"});
+  try { assert.throws(()=>restoreEmpty(target,bad)); } finally { unlinkSync(bad); }
+  const blocked=docker(["exec","-i",target+"-db-1","psql","-XqAt","-U","postgres","-d","werewolf"],
+    "SELECT NOT has_database_privilege('wolf_app','werewolf','connect') AND NOT has_database_privilege('wolf_schema','werewolf','connect') AND EXISTS(SELECT FROM spring_session)");
+  assert.ok(blocked.trim()==="t");
+  console.log("ok failed revocation leaves both roles disconnected");
+  compose("down","--volumes");
+  compose("up","-d","--wait","--wait-timeout","160","db");
   stage="restore";
   const check=restoreEmpty(target,file);
   assert.ok(check(fingerprint)===prior);
-  assert.ok(check("SELECT (SELECT count(*) FROM spring_session)+(SELECT count(*) FROM login_grant)+(SELECT count(*) FROM guest_browser)+(SELECT count(*) FROM guest_account)")==="0");
+  assert.ok(check("SELECT (SELECT count(*) FROM spring_session)+(SELECT count(*) FROM login_grant)+(SELECT count(*) FROM guest_browser)+(SELECT count(*) FROM guest_account)+(SELECT count(*) FROM activity_owner WHERE guest_id IS NOT NULL)+(SELECT count(*) FROM guest_visit)+(SELECT count(*) FROM auth_attempt)")==="0");
   assert.ok(check("SELECT count(*) FROM pg_constraint WHERE NOT convalidated AND connamespace='public'::regnamespace")==="0");
   stage="relaunch";
   compose("up","-d","--no-build","--wait","--wait-timeout","240","app-a","gateway");

@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { runtimeDir } from "../../scripts/runtime.mjs";
 import { join } from "node:path";
 import { connect } from "node:tls";
 import { createHash } from "node:crypto";
@@ -17,7 +17,7 @@ await once(server,"secureConnect");
 const key = server.getPeerX509Certificate().publicKey.export({type:"spki",format:"der"});
 const pin = createHash("sha256").update(key).digest("base64");
 server.destroy();
-const profile = mkdtempSync(fileURLToPath(new URL("../../.local/"+project+"/tab-",import.meta.url)));
+const profile = mkdtempSync(join(runtimeDir(project),"tab-"));
 const chrome = spawn(process.env.CHROME_PATH || join(process.env.ProgramFiles,"Google/Chrome/Application/chrome.exe"),[
   "--headless","--no-first-run","--disable-background-networking","--disable-sync",
   "--no-default-browser-check","--enable-automation","--disable-extensions",

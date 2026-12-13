@@ -2,11 +2,12 @@ import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { runtimeDir } from "../../scripts/runtime.mjs";
+import { sep } from "node:path";
 import { Client, sql, project, agent, port } from "../../tests/local/client.mjs";
 
 const base = "https://127.0.0.1:" + port;
-const folder = fileURLToPath(new URL("../../.local/"+project+"/visual/",import.meta.url));
+const folder = runtimeDir(project,"visual") + sep;
 mkdirSync(folder,{recursive:true});
 const engine = process.argv[2] || "chrome";
 const profile = folder + "profile-" + randomUUID();
@@ -220,6 +221,34 @@ async function run() {
   await r.waitForFunction(()=>location.hash==="#login");
   assert.ok(!(await state(r)).nickname);
   console.log("ok validation priority, member cookie, tied rankings, protected page expiry");
+  await open(r,"/?invite=invalid");
+  const invalid=await state(r);
+  assert.equal(sql("SELECT count(*) FROM guest_account WHERE guest_id='"+invalid.actor+"' AND route='DIRECT'"),"1");
+  await open(r,"/?invite="+a);
+  await r.locator(".wolf").click();
+  await r.waitForFunction(()=>Number(document.querySelector("output").textContent)>0);
+  const past=await state(r);
+  await r.locator(".identity").click();
+  await r.getByText("회원가입",{exact:true}).click();
+  await r.getByLabel("닉네임").fill("만료"+randomUUID().slice(0,8));
+  await r.getByLabel("비밀번호").fill(randomBytes(20).toString("hex"));
+  sql("UPDATE guest_account SET last_used_at=now()-interval '169 hours',expires_at=now()-interval '1 hour' WHERE guest_id='"+past.actor+"'");
+  let posts=0;
+  r.on("request",req=>{ if(req.url().endsWith("/api/visits")) posts++; });
+  for(let i=0;i<2;i++) {
+    const poll=r.waitForResponse(res=>res.url().endsWith("/api/state"));
+    await r.evaluate(()=>dispatchEvent(new Event("online")));
+    const snapshot=await (await poll).json();
+    assert.ok(!snapshot.actor && snapshot.next===past.next);
+  }
+  assert.equal(posts,0);
+  await r.locator(".confirm").click();
+  await r.locator(".wolf:enabled").waitFor();
+  const replacement=await state(r);
+  assert.ok(replacement.nickname && replacement.revision===0 && replacement.score===0);
+  assert.equal(sql("SELECT count(*) FROM registration r JOIN infection i USING(member_id) JOIN member_account m ON m.member_id=i.parent_id "+
+    "WHERE r.member_id='"+replacement.actor+"' AND r.old_guest<>'"+past.actor+"' AND m.invitation='"+a+"'"),"1");
+  console.log("ok invalid invite DIRECT, expired guest unchanged on sync, fresh invited signup without old activity");
   assert.equal(errors.length,0);
 }
 try { await run(); }
